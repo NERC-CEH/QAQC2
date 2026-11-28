@@ -176,6 +176,20 @@ MODSTATS_STATS_LOOKUP = c(
 test_label = RUN_LABELS[1]
 ref_label = RUN_LABELS[2]
 
+# ref directories with summaries and mobs data
+ref_wrf_summary_dir = if (!is.null(REF_QAQC_DIR)) {
+  fs::path(REF_QAQC_DIR, 'Data', 'WRF_summaries')
+} else {
+  NULL
+}
+
+ref_mobs_dir = if (!is.null(REF_QAQC_DIR)) {
+  fs::path(REF_QAQC_DIR, 'Data')
+} else {
+  NULL
+}
+
+
 # helpers for task combinations
 
 make_interactive_summary_maps =
@@ -545,24 +559,54 @@ if (isTRUE(make_summary_maps)) {
     filter_name = 'domain mask'
   )
 
+  # Resolve Test WRF summary directory.
+  
+  test_wrf_summary_dir = fs::path(
+    QAQC_DIR, 'Data', 'WRF_summaries'
+  )
+  
+  test_summary_source_dir = if (identical(TEST_WRF_SUMMARY_DIR, 'default')) {
+    test_wrf_summary_dir
+  } else {
+    TEST_WRF_SUMMARY_DIR
+  }
+  
+  if (!fs::dir_exists(test_summary_source_dir)) {
+    stop(glue::glue(
+      "Test WRF summary directory does not exist: {test_summary_source_dir}"
+    ))
+  }
+  
+  # Copy externally stored Test summaries to the QAQC output directory.
+  
+  if (fs::path_real(test_summary_source_dir) !=
+      fs::path_real(fs::dir_create(test_wrf_summary_dir))) {
+  
+    message(glue::glue(
+      "Copying Test WRF summaries to: {test_wrf_summary_dir}"
+    ))
+  
+    fs::dir_copy(
+      path = test_summary_source_dir,
+      new_path = test_wrf_summary_dir,
+      overwrite = TRUE
+    )
+  }
+  
+  # Validate Reference WRF summary directory.
+  
+  if (!is.null(ref_wrf_summary_dir) &&
+      !fs::dir_exists(ref_wrf_summary_dir)) {
+    stop(glue::glue(
+      "Reference WRF summary directory does not exist: {ref_wrf_summary_dir}"
+    ))
+  }
+  
   # Identify available Test summary variables for each requested domain,
   # accounting for the requested statistic and date tag.
-
-  if (!fs::dir_exists(TEST_WRF_SUMMARY_DIR)) {
-    stop(glue::glue(
-      "Test WRF summary directory does not exist: {TEST_WRF_SUMMARY_DIR}"
-    ))
-  }
-  
-  if (!is.null(REF_WRF_SUMMARY_DIR) &&
-    !fs::dir_exists(REF_WRF_SUMMARY_DIR)) {
-    stop(glue::glue(
-      "Reference WRF summary directory does not exist: {REF_WRF_SUMMARY_DIR}"
-    ))
-  }
   
   test_summary_files = fs::dir_ls(
-    TEST_WRF_SUMMARY_DIR,
+    test_wrf_summary_dir,
     regexp = '\\.nc$'
   )
 
@@ -700,7 +744,7 @@ if (isTRUE(make_summary_maps)) {
           # Select Test summary file.
 
           this_test_file = select_wrf_summary_file(
-            summary_dir = TEST_WRF_SUMMARY_DIR,
+            summary_dir = test_wrf_summary_dir,
             domain = domain,
             var = v,
             stat = test_stat,
@@ -708,10 +752,10 @@ if (isTRUE(make_summary_maps)) {
           )
 
           # Select Reference summary file, if available.
-
-          this_ref_file = if (!is.null(REF_WRF_SUMMARY_DIR)) {
+          
+          this_ref_file = if (!is.null(ref_wrf_summary_dir)) {
             select_wrf_summary_file(
-              summary_dir = REF_WRF_SUMMARY_DIR,
+              summary_dir = ref_wrf_summary_dir,
               domain = domain,
               var = v,
               stat = ref_stat,
@@ -791,7 +835,7 @@ summary_map_ref_stat_text = format_summary_stat_plural(
 )
 
 if (
-  !is.null(REF_WRF_SUMMARY_DIR) &&
+  !is.null(ref_wrf_summary_dir) &&
   SUMMARY_MAP_TEST_STAT != SUMMARY_MAP_REF_STAT
 ) {
 
@@ -860,7 +904,7 @@ if (
 
 # Describe Reference comparisons.
 
-if (!is.null(REF_WRF_SUMMARY_DIR)) {
+if (!is.null(ref_wrf_summary_dir)) {
 
   cat(
     paste(
@@ -1283,7 +1327,7 @@ if (SAVE_STATIC_OUTPUTS) {
       )
     }
     
-    if (!is.null(REF_WRF_SUMMARY_DIR)) {
+    if (!is.null(ref_wrf_summary_dir)) {
     
       front_page_info = c(
         front_page_info,
@@ -2147,18 +2191,18 @@ report_tseries_config = report_tseries_config[
 
 
 ```{r load_ref_mobs, include=FALSE, eval = NEED_MOBS}
-if (NEED_MOBS && !is.null(REF_MOBS_DIR)) {
+if (NEED_MOBS && !is.null(ref_mobs_dir)) {
 
   # Read Reference site metadata.
 
   ref_sites_used_pth = find_sites_used_file(
-    REF_MOBS_DIR
+    ref_mobs_dir
   )
 
   if (is.null(ref_sites_used_pth)) {
     stop(
-      'Could not find Reference Sites_used.rds or 00Sites_used.rds in: ',
-      REF_MOBS_DIR,
+      "Could not find Reference Sites_used.rds or 00Sites_used.rds in: ",
+      ref_mobs_dir,
       call. = FALSE
     )
   }
@@ -2174,14 +2218,14 @@ if (NEED_MOBS && !is.null(REF_MOBS_DIR)) {
   # Load Reference MOBS for sites available in the Test data.
 
   ref_mobs_pths = fs::dir_ls(
-    REF_MOBS_DIR,
+    ref_mobs_dir,
     regexp = '_mod_obs\\.rds$'
   )
 
   if (length(ref_mobs_pths) == 0) {
     stop(
-      'No Reference MOBS files found in: ',
-      REF_MOBS_DIR,
+      "No Reference MOBS files found in: ",
+      ref_mobs_dir,
       call. = FALSE
     )
   }
@@ -2670,7 +2714,7 @@ mobs_list_for_plot = mobs_list %>%
 #join ref_mobs_list if it exists
 if (
   isTRUE(PLOT_REF_TSERIES) &&
-  !is.null(REF_MOBS_DIR) &&
+  !is.null(ref_mobs_dir) &&
   exists('ref_mobs_list')
 ) {
 
@@ -3848,7 +3892,7 @@ test_mobs_stats_table = test_mobs_stats %>%
   )
 ```
 
-```{r mobs_report_stats_comp, include=FALSE,   eval=isTRUE(EVALUATE_MOBS) && !is.null(REF_MOBS_DIR) && isTRUE(testref_period_overlap)}
+```{r mobs_report_stats_comp, include=FALSE,   eval=isTRUE(EVALUATE_MOBS) && !is.null(ref_mobs_dir) && isTRUE(testref_period_overlap)}
 
 # Prepare Test and Reference MOBS data for comparison over their
 # common modelled period.
@@ -4540,14 +4584,14 @@ if (isTRUE(EVALUATE_MOBS)) {
     mobs_spatial_modstats_available
 
   testref_mobs_temporal_modstats_available =
-    !is.null(REF_MOBS_DIR) &&
+    !is.null(ref_mobs_dir) &&
     isTRUE(testref_period_overlap) &&
     exists('testref_mobs_site_stats') &&
     !is.null(testref_mobs_site_stats) &&
     nrow(testref_mobs_site_stats) > 0
 
   testref_mobs_spatial_modstats_available =
-    !is.null(REF_MOBS_DIR) &&
+    !is.null(ref_mobs_dir) &&
     isTRUE(testref_period_overlap) &&
     exists('testref_mobs_stats_table') &&
     !is.null(testref_mobs_stats_table) &&
@@ -5342,7 +5386,7 @@ purrr::iwalk(
 )
 ```
 
-```{r mobs_testref_scatter, eval=PLOT_MOBS_SCATTER_PLOTS && !is.null(REF_MOBS_DIR) && testref_period_overlap}
+```{r mobs_testref_scatter, eval=PLOT_MOBS_SCATTER_PLOTS && !is.null(ref_mobs_dir) && testref_period_overlap}
 
 # Join the Test and Reference modelled-period site means.
 testref_scatter_base = testref_test_site_means %>%
@@ -5462,7 +5506,7 @@ testref_scatter_plots_interactive =
 
 ```
 
-```{r testref_scatter_plots_user_text, results='asis', eval=PLOT_MOBS_SCATTER_PLOTS && !is.null(REF_MOBS_DIR) && testref_period_overlap}
+```{r testref_scatter_plots_user_text, results='asis', eval=PLOT_MOBS_SCATTER_PLOTS && !is.null(ref_mobs_dir) && testref_period_overlap}
 # The {.tabset} attribute is required for the variable tabs
 # in the interactive report.
 if (REPORT_STYLE == 'interactive') {
@@ -5522,7 +5566,7 @@ if ('subprecip' %in% MOBS_EVAL_VARS) {
 }
 ```
 
-```{r mobs_testref_scatter_render, results='asis', eval=PLOT_MOBS_SCATTER_PLOTS && !is.null(REF_MOBS_DIR) && testref_period_overlap}
+```{r mobs_testref_scatter_render, results='asis', eval=PLOT_MOBS_SCATTER_PLOTS && !is.null(ref_mobs_dir) && testref_period_overlap}
 purrr::iwalk(
   testref_scatter_plots_interactive,
   function(p, var_nm) {

@@ -50,8 +50,10 @@ DOMAIN_TAGS = ["d01", "d03"]
 # Standalone output directory settings.
 # If WRF_SUMMARY_BASE_DIR is None, summaries are written to:
 #   parent of WRFOUT_DIR / WRF_SUMMARY_SUBDIR
-# When USE_QAQC_OUTPUT_DIR is True, TEST_WRF_SUMMARY_DIR from the
-# R QAQC user input file overrides these settings.
+#
+# When USE_QAQC_OUTPUT_DIR is True, these settings are ignored
+# and summaries are written to:
+#   QAQC_DIR / Data / WRF_summaries
 WRF_SUMMARY_BASE_DIR = None
 WRF_SUMMARY_SUBDIR = "WRF_summaries"
 

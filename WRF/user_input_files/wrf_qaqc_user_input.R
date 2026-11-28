@@ -154,12 +154,14 @@ WRF_SUMMARY_STATS = c('mean')
 # SUMMARY_DIFF_THRESHOLD = 5
 
 # SUMMARY MAPS -------------------------------------------------------------
-# Directories containing WRF summary NetCDF files.
+# Directory containing the Test WRF summary NetCDF files.
 # 'default' uses 'QAQC_DIR/Data/WRF_summaries'.
-# Set REF_WRF_SUMMARY_DIR when comparing against a reference run.
+# If an external directory is specified, its summary files are copied to
+# 'QAQC_DIR/Data/WRF_summaries' for use in the current QAQC run and any
+# subsequent QAQC runs using this run as a Reference.
+# Reference summaries are read from 'REF_QAQC_DIR/Data/WRF_summaries'.
 
 TEST_WRF_SUMMARY_DIR = 'default'
-REF_WRF_SUMMARY_DIR = NULL
 
 
 # Variables to map.
@@ -357,9 +359,6 @@ MOBS_INCLUDE_MARINE_SITES = FALSE
 # Optional spatial mask used when selecting monitoring sites.
 
 MOBS_DOMAIN_MASK = NULL
-
-# Existing Reference MOBS data. Set to NULL if no Reference run is available.
-REF_MOBS_DIR = NULL
 
 # MOBS EVALUATION ----------------------------------------------------------
 
