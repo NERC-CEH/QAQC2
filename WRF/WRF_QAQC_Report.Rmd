@@ -4268,41 +4268,40 @@ testref_mobs_site_stats = dplyr::bind_rows(
     run
   )
 
-# Calculate paired regular site means.
+# Calculate paired regular site means
+# (totals for accumulated precipitation).
 
 testref_test_regular_site_means =
   testref_test_regular_paired %>%
-  dplyr::group_by(
-    code,
-    var
-  ) %>%
+  dplyr::group_by(code, var) %>%
   dplyr::summarise(
-    obs = mean(
-      obs,
-      na.rm = TRUE
-    ),
-    mod = mean(
-      mod,
-      na.rm = TRUE
-    ),
+    obs = if (dplyr::first(var) == 'subprecip') {
+      sum(obs, na.rm = TRUE)
+    } else {
+      mean(obs, na.rm = TRUE)
+    },
+    mod = if (dplyr::first(var) == 'subprecip') {
+      sum(mod, na.rm = TRUE)
+    } else {
+      mean(mod, na.rm = TRUE)
+    },
     .groups = 'drop'
   )
 
 testref_ref_regular_site_means =
   testref_ref_regular_paired %>%
-  dplyr::group_by(
-    code,
-    var
-  ) %>%
+  dplyr::group_by(code, var) %>%
   dplyr::summarise(
-    obs = mean(
-      obs,
-      na.rm = TRUE
-    ),
-    mod = mean(
-      mod,
-      na.rm = TRUE
-    ),
+    obs = if (dplyr::first(var) == 'subprecip') {
+      sum(obs, na.rm = TRUE)
+    } else {
+      mean(obs, na.rm = TRUE)
+    },
+    mod = if (dplyr::first(var) == 'subprecip') {
+      sum(mod, na.rm = TRUE)
+    } else {
+      mean(mod, na.rm = TRUE)
+    },
     .groups = 'drop'
   )
 
@@ -4969,7 +4968,19 @@ if (REPORT_STYLE == 'interactive') {
 ```
 
 ```{r plot_static_scatter_plots, eval = isTRUE(PLOT_MOBS_SCATTER_PLOTS) && isTRUE(mobs_spatial_modstats_available)}
-scatter_base = test_mobs_site_means
+
+# Convert temperature and dew point from K to deg C for plotting.
+scatter_base = test_mobs_site_means %>%
+  dplyr::mutate(
+    dplyr::across(
+      c(obs, mod),
+      ~ dplyr::if_else(
+        var %in% c('T2', 'td2'),
+        .x - 273.15,
+        .x
+      )
+    )
+  )
 
 if (
   !is.null(MOBS_GROUPING_VAR) &&
@@ -5378,6 +5389,17 @@ testref_scatter_base = testref_scatter_base %>%
     obs = obs_test,
     ref_mod,
     test_mod
+  ) %>%
+  # Convert temperature and dew point from K to deg C for plotting.
+  dplyr::mutate(
+    dplyr::across(
+      c(obs, ref_mod, test_mod),
+      ~ dplyr::if_else(
+        var %in% c('T2', 'td2'),
+        .x - 273.15,
+        .x
+      )
+    )
   ) %>%
   dplyr::left_join(
     site_meta_for_stats,
