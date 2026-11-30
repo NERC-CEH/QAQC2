@@ -4234,27 +4234,87 @@ testref_ref_interval_paired = testref_interval_pairs %>%
     interval_hours
   )
 
+# Calculate paired accumulated precipitation for each site.
+
+testref_test_acc_precip = testref_test_regular_paired %>%
+  dplyr::filter(var == 'subprecip') %>%
+  dplyr::group_by(code, var) %>%
+  dplyr::summarise(
+    date = max(date),
+    mod = sum(mod),
+    obs = sum(obs),
+    .groups = 'drop'
+  )
+
+testref_ref_acc_precip = testref_ref_regular_paired %>%
+  dplyr::filter(var == 'subprecip') %>%
+  dplyr::group_by(code, var) %>%
+  dplyr::summarise(
+    date = max(date),
+    mod = sum(mod),
+    obs = sum(obs),
+    .groups = 'drop'
+  )
+
+
+# Exclude precipitation and wind direction from ordinary modstats.
+
+testref_test_regular_eval_stats = testref_test_regular_paired %>%
+  dplyr::filter(
+    !var %in% c('precip', 'subprecip', 'wd')
+  )
+
+testref_ref_regular_eval_stats = testref_ref_regular_paired %>%
+  dplyr::filter(
+    !var %in% c('precip', 'subprecip', 'wd')
+  )
+
+
 # Calculate paired temporal modstats for regular MOBS data.
 
 testref_test_regular_site_stats = calculate_modstats(
-  testref_test_regular_paired,
+  testref_test_regular_eval_stats,
   modstats = MODSTATS_STATS,
   type = c('code', 'var'),
   pretty_format = FALSE
 ) %>%
-  dplyr::filter(
-    n > 0
-  )
+  dplyr::filter(n > 0)
 
 testref_ref_regular_site_stats = calculate_modstats(
-  testref_ref_regular_paired,
+  testref_ref_regular_eval_stats,
   modstats = MODSTATS_STATS,
   type = c('code', 'var'),
   pretty_format = FALSE
 ) %>%
-  dplyr::filter(
-    n > 0
+  dplyr::filter(n > 0)
+
+
+# Calculate precipitation modstats separately.
+
+testref_test_site_precip_stats = testref_test_acc_precip %>%
+  calculate_modstats(
+    modstats = c('MB', 'NMB'),
+    type = c('code', 'var'),
+    pretty_format = FALSE
   )
+
+testref_ref_site_precip_stats = testref_ref_acc_precip %>%
+  calculate_modstats(
+    modstats = c('MB', 'NMB'),
+    type = c('code', 'var'),
+    pretty_format = FALSE
+  )
+
+
+# Combine regular site-level modstats and precipitation modstats.
+
+testref_test_regular_site_stats = testref_test_regular_site_stats %>%
+  dplyr::ungroup() %>%
+  dplyr::bind_rows(testref_test_site_precip_stats)
+
+testref_ref_regular_site_stats = testref_ref_regular_site_stats %>%
+  dplyr::ungroup() %>%
+  dplyr::bind_rows(testref_ref_site_precip_stats)
 
 
 # Add site metadata and run labels.
@@ -4316,37 +4376,27 @@ testref_mobs_site_stats = dplyr::bind_rows(
 # (totals for accumulated precipitation).
 
 testref_test_regular_site_means =
-  testref_test_regular_paired %>%
+  testref_test_regular_eval_stats %>%
   dplyr::group_by(code, var) %>%
   dplyr::summarise(
-    obs = if (dplyr::first(var) == 'subprecip') {
-      sum(obs, na.rm = TRUE)
-    } else {
-      mean(obs, na.rm = TRUE)
-    },
-    mod = if (dplyr::first(var) == 'subprecip') {
-      sum(mod, na.rm = TRUE)
-    } else {
-      mean(mod, na.rm = TRUE)
-    },
+    obs = mean(obs),
+    mod = mean(mod),
     .groups = 'drop'
+  ) %>%
+  dplyr::bind_rows(
+    testref_test_acc_precip
   )
 
 testref_ref_regular_site_means =
-  testref_ref_regular_paired %>%
+  testref_ref_regular_eval_stats %>%
   dplyr::group_by(code, var) %>%
   dplyr::summarise(
-    obs = if (dplyr::first(var) == 'subprecip') {
-      sum(obs, na.rm = TRUE)
-    } else {
-      mean(obs, na.rm = TRUE)
-    },
-    mod = if (dplyr::first(var) == 'subprecip') {
-      sum(mod, na.rm = TRUE)
-    } else {
-      mean(mod, na.rm = TRUE)
-    },
+    obs = mean(obs),
+    mod = mean(mod),
     .groups = 'drop'
+  ) %>%
+  dplyr::bind_rows(
+    testref_ref_acc_precip
   )
 
 # Calculate paired duration-weighted interval site means.
