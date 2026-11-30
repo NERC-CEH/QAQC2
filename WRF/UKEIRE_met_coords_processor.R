@@ -260,8 +260,11 @@ selection_criteria = c(
   '  Matching based on WMO and ICAO identifiers.',
   
   glue::glue(
-    "  WMO matches: {format_distance_threshold(CPAS_WMO_MAX_DIST_KM)}"
+    "  Automatic ICAO matches: {format_distance_threshold(CPAS_ICAO_MAX_DIST_KM)}"
   ),
+  
+  '  Manually verified ICAO overrides are exempt from the distance threshold.',
+  '  Station identity and coordinate accuracy are assessed manually for these overrides.',
   
   glue::glue(
     "  ICAO matches: {format_distance_threshold(CPAS_ICAO_MAX_DIST_KM)}"

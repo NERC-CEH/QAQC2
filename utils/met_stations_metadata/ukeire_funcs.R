@@ -17,10 +17,16 @@ compare_ghcnh_cpas_coordinates = function(sites,
   year_start = as.Date(paste0(year, '-01-01'))
   year_end = as.Date(paste0(year, '-12-31'))
   
-  # Explicit ICAO identifier overrides for GHCNh stations.
+  # Manually verified ICAO identifier overrides.
+  # CPAS station locations have been assessed using satellite imagery.
+  # These matches are exempt from the ICAO distance threshold.
+  
   icao_overrides = c(
-    UKMU0043917 = 'EGAA'
+    UKMU0043917 = 'EGAA', # Aldergrove
+    UKI0000EGDB = 'EGRP'  # Plymouth Mountbatten
   )
+  
+  
   
   # Prepare CPAS metadata.
   cpas_sites = cpas_metadata$sites %>%
@@ -525,10 +531,9 @@ select_cpas_coordinates = function(
              coord_diff_km > wmo_limit) ~
           'WMO coordinate difference exceeds threshold or is unavailable',
         
-        match_method %in% c('ICAO', 'ICAO override') &
+        match_method == 'ICAO' &
           is.finite(icao_limit) &
-          (is.na(coord_diff_km) |
-             coord_diff_km > icao_limit) ~
+          (is.na(coord_diff_km) | coord_diff_km > icao_limit) ~
           'ICAO coordinate difference exceeds threshold or is unavailable',
         
         TRUE ~ 'CPAS coordinates accepted'
