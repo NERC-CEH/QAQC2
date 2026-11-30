@@ -62,8 +62,8 @@ MET_EIREANN_APPLY_MANUAL_EXCLUSIONS = TRUE
 
 library(dplyr)
 
-source('/home/tomasliska/QAQC_SOURCE_CODE/utils/met_station_metadata/ukeire_functions.R')
-source('/home/tomasliska/QAQC_SOURCE_CODE/utils/met_station_metadata/station_coordinate_functions.R')
+source('/home/tomasliska/QAQC_SOURCE_CODE/utils/met_station_metadata/ukeire_funcs.R')
+source('/home/tomasliska/QAQC_SOURCE_CODE/utils/met_station_metadata/station_coordinate_funcs.R')
 
 checkmate::assert_int(YEAR)
 checkmate::assert_directory_exists(OBS_REPO)
