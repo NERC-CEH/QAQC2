@@ -698,21 +698,55 @@ sites_available = met_sites_in %>%
     -dplyr::any_of('station_name_file')
   )
 
+sites_available_original_pth = fs::path(
+  OBS_REPO, paste0('Sites_available_', YEAR, '_original.rds')
+)
+
 sites_available_pth = fs::path(
-  OBS_REPO,
-  paste0(
-    'Sites_available',
-    '_',
-    YEAR,
-    '.rds'
-  )
+  OBS_REPO, paste0('Sites_available_', YEAR, '.rds')
 )
 
-readr::write_rds(
-  sites_available,
-  sites_available_pth
+readr::write_rds(sites_available, sites_available_original_pth)
+readr::write_rds(sites_available, sites_available_pth)
+
+
+coordinate_summary_pth = fs::path(
+  OBS_REPO, paste0('station_coordinate_summary_', YEAR, '.rds')
 )
 
+if (fs::file_exists(coordinate_summary_pth)) {
+  fs::file_delete(coordinate_summary_pth)
+  message("Previous station coordinate summary removed.")
+}
+
+readme_pth = fs::path(OBS_REPO, 'readme.txt')
+
+readme_lines = c(
+  glue::glue("GHCNh observational data - {YEAR}"),
+  paste0('Processing date: ', format(Sys.time(), '%Y-%m-%d %H:%M:%S')),
+  '',
+  'STATION METADATA',
+  '',
+  glue::glue("Number of available stations: {nrow(sites_available)}"),
+  '',
+  glue::glue("Sites_available_{YEAR}_original.rds"),
+  '  Original station metadata produced by the GHCNh processor.',
+  '',
+  glue::glue("Sites_available_{YEAR}.rds"),
+  '  Operational station metadata used for station selection and MOBS collation.',
+  '',
+  'STATION COORDINATES',
+  '',
+  'All stations currently use the original GHCNh coordinates.',
+  'No station coordinate replacements or exclusions based on external',
+  'station metadata have been applied.',
+  '',
+  'Optional station coordinate processing may update the operational',
+  'station metadata file and replace this README.',
+  'The original station metadata file will remain unchanged.'
+)
+
+readr::write_lines(readme_lines, readme_pth)
 
 # test --------------------------------------------------------------------
 

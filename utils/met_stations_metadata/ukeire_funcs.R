@@ -23,10 +23,12 @@ compare_ghcnh_cpas_coordinates = function(sites,
   
   icao_overrides = c(
     UKMU0043917 = 'EGAA', # Aldergrove
-    UKI0000EGDB = 'EGRP'  # Plymouth Mountbatten
+    UKI0000EGDB = 'EGRP', # Plymouth Mountbatten
+    UKI0000EGYM = 'EGYM', # Marham
+    UKI0000EGDM = 'EGDM', # Boscombe Down
+    UKI0000EGVN = 'EGVN', # Brize Norton
+    UKI0000EGYD = 'EGYD'  # Cranwell
   )
-  
-  
   
   # Prepare CPAS metadata.
   cpas_sites = cpas_metadata$sites %>%
