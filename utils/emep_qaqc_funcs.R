@@ -21122,6 +21122,22 @@ prepare_temporal_emission_plot_data = function(emiss_data) {
     )
 }
 
+#from rcolors package
+read_color <- function(file) {
+  tryCatch({
+    d = read.table(file, skip = 1) %>% set_names(c("r", "g", "b"))
+    max_value = max(sapply(d, max))
+    max_value = ifelse(max_value <= 1, 1, 255)
+    # pmax(d$r, d$g, d$b) %>% print()
+    colors = with(d, rgb(r, g, b, maxColorValue = max_value))
+    colors
+  }, error = function(e){
+    # print(file)
+    message(sprintf("[%s]: %s", basename(file), e$message))
+  })
+  # colors
+}
+
 read_domain_filter = function(path,
                               filter_name = 'domain filter') {
   
@@ -22044,6 +22060,50 @@ read_emep_forecast = function(forecast_file,
   )
 }
 
+read_MBS = function(domain_dir) {
+  
+  budget_file = fs::path(
+    domain_dir,
+    'MassBudgetSummary.txt'
+  )
+  
+  if (!fs::file_exists(budget_file)) {
+    stop(
+      glue::glue(
+        "MassBudgetSummary.txt not found in '{domain_dir}'."
+      ),
+      call. = FALSE
+    )
+  }
+  
+  read.table(
+    budget_file,
+    comment.char = '#',
+    header = FALSE,
+    blank.lines.skip = TRUE,
+    col.names = c(
+      'n',
+      'species',
+      'usedMW',
+      'emis',
+      'ddep',
+      'wdep',
+      'init',
+      'sum_mass',
+      'fluxout',
+      'fluxin',
+      'frac_mass'
+    )
+  ) %>%
+    tibble::as_tibble() %>%
+    dplyr::transmute(
+      species,
+      mass = sum_mass,
+      unit = 'kg'
+    )
+}
+
+
 read_obs_sites_available = function(
     obs_dirs,
     year
@@ -22154,6 +22214,124 @@ read_processed_obs = function(obs_file) {
   }
   
   obs
+}
+
+read_wrf_summary_file = function(pth,
+                                 crs) {
+  
+  is_lonlat_crs = function(crs) {
+    crs_txt = as.character(crs)
+    stringr::str_detect(crs_txt, '\\+proj=longlat')
+  }
+  
+  x = stars::read_stars(pth)
+  
+  if (is_lonlat_crs(crs)) {
+    if (!all(c('XLAT', 'XLONG') %in% names(x))) {
+      stop('Expected XLAT and XLONG for lonlat WRF summary file: ', pth)
+    }
+    
+    var_nm = setdiff(names(x), c('XLAT', 'XLONG'))
+    
+    if (length(var_nm) != 1) {
+      stop(
+        'Expected exactly one data variable plus XLAT/XLONG in WRF summary file: ',
+        pth
+      )
+    }
+    
+    lon_mat = as.array(x[['XLONG']])
+    lat_mat = as.array(x[['XLAT']])
+    val_arr = as.array(x[[var_nm]])
+    
+    lon_vals = lon_mat[, 1]
+    lat_vals = lat_mat[1, ]
+    
+    if (length(lon_vals) != dim(val_arr)[1]) {
+      lon_vals = lon_mat[1, ]
+    }
+    
+    if (length(lat_vals) != dim(val_arr)[2]) {
+      lat_vals = lat_mat[, 1]
+    }
+    
+    x = x[var_nm]
+    
+    lon_vals = as.numeric(lon_vals)
+    lat_vals = as.numeric(lat_vals)
+    
+    lon_delta = stats::median(diff(lon_vals), na.rm = TRUE)
+    lat_delta = stats::median(diff(lat_vals), na.rm = TRUE)
+    
+    x = stars::st_set_dimensions(
+      x,
+      which = 'x',
+      offset = lon_vals[[1]],
+      delta = lon_delta,
+      refsys = sf::st_crs(crs),
+      point = FALSE,
+      names = 'lon'
+    )
+    
+    x = stars::st_set_dimensions(
+      x,
+      which = 'y',
+      offset = lat_vals[[1]],
+      delta = lat_delta,
+      refsys = sf::st_crs(crs),
+      point = FALSE,
+      names = 'lat'
+    )
+    
+  } else {
+    x = x[setdiff(names(x), c('XLAT', 'XLONG'))]
+  }
+  
+  if ('PSFC' %in% names(x) &&
+      units::deparse_unit(x[['PSFC']]) == 'Pa') {
+    
+    x[['PSFC']] = units::set_units(x[['PSFC']], hPa)
+    
+  }
+  
+  sf::st_crs(x) = crs
+  
+  x
+}
+
+read_wrf_times = function(wrf_file) {
+  nc = ncdf4::nc_open(wrf_file)
+  on.exit(ncdf4::nc_close(nc), add = TRUE)
+  
+  if (!'Times' %in% names(nc$var)) {
+    stop("Variable 'Times' not found in WRF file: ", wrf_file)
+  }
+  
+  times_raw = ncdf4::ncvar_get(nc, 'Times')
+  
+  if (!is.character(times_raw) || length(dim(times_raw)) > 1) {
+    stop(
+      "Expected WRF 'Times' to be returned as a character vector, but got:\n",
+      "  class: ", paste(class(times_raw), collapse = ', '), "\n",
+      "  dim: ", paste(dim(times_raw), collapse = ' x '), "\n",
+      "File: ", wrf_file
+    )
+  }
+  
+  times_chr = as.character(times_raw) %>%
+    stringr::str_trim() %>%
+    stringr::str_replace('_', ' ')
+  
+  out = lubridate::ymd_hms(times_chr, tz = 'UTC', quiet = TRUE)
+  
+  if (all(is.na(out))) {
+    stop(
+      "Could not parse WRF Times. First few strings were:\n",
+      paste(utils::head(times_chr, 5), collapse = '\n')
+    )
+  }
+  
+  out
 }
 
 recode_site_type = function(site_type) {
@@ -23829,183 +24007,6 @@ resolve_var_id = function(var,
   }
   
   var
-}
-
-#from rcolors package
-read_color <- function(file) {
-  tryCatch({
-    d = read.table(file, skip = 1) %>% set_names(c("r", "g", "b"))
-    max_value = max(sapply(d, max))
-    max_value = ifelse(max_value <= 1, 1, 255)
-    # pmax(d$r, d$g, d$b) %>% print()
-    colors = with(d, rgb(r, g, b, maxColorValue = max_value))
-    colors
-  }, error = function(e){
-    # print(file)
-    message(sprintf("[%s]: %s", basename(file), e$message))
-  })
-  # colors
-}
-
-read_MBS = function(domain_dir) {
-  
-  budget_file = fs::path(
-    domain_dir,
-    'MassBudgetSummary.txt'
-  )
-  
-  if (!fs::file_exists(budget_file)) {
-    stop(
-      glue::glue(
-        "MassBudgetSummary.txt not found in '{domain_dir}'."
-      ),
-      call. = FALSE
-    )
-  }
-  
-  read.table(
-    budget_file,
-    comment.char = '#',
-    header = FALSE,
-    blank.lines.skip = TRUE,
-    col.names = c(
-      'n',
-      'species',
-      'usedMW',
-      'emis',
-      'ddep',
-      'wdep',
-      'init',
-      'sum_mass',
-      'fluxout',
-      'fluxin',
-      'frac_mass'
-    )
-  ) %>%
-    tibble::as_tibble() %>%
-    dplyr::transmute(
-      species,
-      mass = sum_mass,
-      unit = 'kg'
-    )
-}
-
-read_wrf_summary_file = function(pth,
-                                 crs) {
-  
-  is_lonlat_crs = function(crs) {
-    crs_txt = as.character(crs)
-    stringr::str_detect(crs_txt, '\\+proj=longlat')
-  }
-  
-  x = stars::read_stars(pth)
-  
-  if (is_lonlat_crs(crs)) {
-    if (!all(c('XLAT', 'XLONG') %in% names(x))) {
-      stop('Expected XLAT and XLONG for lonlat WRF summary file: ', pth)
-    }
-    
-    var_nm = setdiff(names(x), c('XLAT', 'XLONG'))
-    
-    if (length(var_nm) != 1) {
-      stop(
-        'Expected exactly one data variable plus XLAT/XLONG in WRF summary file: ',
-        pth
-      )
-    }
-    
-    lon_mat = as.array(x[['XLONG']])
-    lat_mat = as.array(x[['XLAT']])
-    val_arr = as.array(x[[var_nm]])
-    
-    lon_vals = lon_mat[, 1]
-    lat_vals = lat_mat[1, ]
-    
-    if (length(lon_vals) != dim(val_arr)[1]) {
-      lon_vals = lon_mat[1, ]
-    }
-    
-    if (length(lat_vals) != dim(val_arr)[2]) {
-      lat_vals = lat_mat[, 1]
-    }
-    
-    x = x[var_nm]
-    
-    lon_vals = as.numeric(lon_vals)
-    lat_vals = as.numeric(lat_vals)
-    
-    lon_delta = stats::median(diff(lon_vals), na.rm = TRUE)
-    lat_delta = stats::median(diff(lat_vals), na.rm = TRUE)
-    
-    x = stars::st_set_dimensions(
-      x,
-      which = 'x',
-      offset = lon_vals[[1]],
-      delta = lon_delta,
-      refsys = sf::st_crs(crs),
-      point = FALSE,
-      names = 'lon'
-    )
-    
-    x = stars::st_set_dimensions(
-      x,
-      which = 'y',
-      offset = lat_vals[[1]],
-      delta = lat_delta,
-      refsys = sf::st_crs(crs),
-      point = FALSE,
-      names = 'lat'
-    )
-    
-  } else {
-    x = x[setdiff(names(x), c('XLAT', 'XLONG'))]
-  }
-  
-  if ('PSFC' %in% names(x) &&
-      units::deparse_unit(x[['PSFC']]) == 'Pa') {
-    
-    x[['PSFC']] = units::set_units(x[['PSFC']], hPa)
-    
-  }
-  
-  sf::st_crs(x) = crs
-  
-  x
-}
-
-read_wrf_times = function(wrf_file) {
-  nc = ncdf4::nc_open(wrf_file)
-  on.exit(ncdf4::nc_close(nc), add = TRUE)
-  
-  if (!'Times' %in% names(nc$var)) {
-    stop("Variable 'Times' not found in WRF file: ", wrf_file)
-  }
-  
-  times_raw = ncdf4::ncvar_get(nc, 'Times')
-  
-  if (!is.character(times_raw) || length(dim(times_raw)) > 1) {
-    stop(
-      "Expected WRF 'Times' to be returned as a character vector, but got:\n",
-      "  class: ", paste(class(times_raw), collapse = ', '), "\n",
-      "  dim: ", paste(dim(times_raw), collapse = ' x '), "\n",
-      "File: ", wrf_file
-    )
-  }
-  
-  times_chr = as.character(times_raw) %>%
-    stringr::str_trim() %>%
-    stringr::str_replace('_', ' ')
-  
-  out = lubridate::ymd_hms(times_chr, tz = 'UTC', quiet = TRUE)
-  
-  if (all(is.na(out))) {
-    stop(
-      "Could not parse WRF Times. First few strings were:\n",
-      paste(utils::head(times_chr, 5), collapse = '\n')
-    )
-  }
-  
-  out
 }
 
 select_emep_file_from_dir = function(
