@@ -22664,6 +22664,24 @@ read_uemep = function(
     time_index = NULL
 ) {
   
+  # Read the missing-value attribute from the NetCDF variable.
+  
+  nc = ncdf4::nc_open(uemep_fname)
+  
+  missing_att = ncdf4::ncatt_get(
+    nc,
+    uemep_var,
+    'missing_value'
+  )
+  
+  ncdf4::nc_close(nc)
+  
+  missing_value = if (isTRUE(missing_att$hasatt)) {
+    as.numeric(missing_att$value)
+  } else {
+    NA_real_
+  }
+  
   # Read uEMEP NetCDF variable, retaining its native CRS
   # and spatial and temporal dimensions.
   
@@ -22671,6 +22689,7 @@ read_uemep = function(
     uemep_fname,
     sub = uemep_var,
     proxy = proxy,
+    NA_value = missing_value,
     quiet = TRUE
   )
   
