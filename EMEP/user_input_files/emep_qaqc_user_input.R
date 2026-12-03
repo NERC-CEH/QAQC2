@@ -491,7 +491,7 @@ OX_UNITS = 'ppb'
 # Example:
 # so4 = SURF_ug_SO4 + 0.0768 * SURF_ug_SEASALT_F
 
-OBSERVED_POLLS_EMEP_LINK = list(
+MOBS_VARS_LOOKUP = list(
   no = 'SURF_ug_NO',
   no2 = 'SURF_ug_NO2',
   o3 = 'SURF_ppb_O3',

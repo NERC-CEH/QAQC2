@@ -2344,16 +2344,16 @@ if (NEED_MOBS) {
 if (COLLATE_MOBS) {
 
   checkmate::assert_list(
-    OBSERVED_POLLS_EMEP_LINK,
+    MOBS_VARS_LOOKUP,
     min.len = 1,
     names = 'unique',
-    .var.name = 'OBSERVED_POLLS_EMEP_LINK'
+    .var.name = 'MOBS_VARS_LOOKUP'
   )
 
   # Validate individual mappings.
 
   purrr::iwalk(
-    OBSERVED_POLLS_EMEP_LINK,
+    MOBS_VARS_LOOKUP,
     function(x, poll) {
 
       if (is.character(x)) {
@@ -2362,7 +2362,7 @@ if (COLLATE_MOBS) {
           x,
           len = 1,
           any.missing = FALSE,
-          .var.name = paste0('OBSERVED_POLLS_EMEP_LINK$', poll)
+          .var.name = paste0('MOBS_VARS_LOOKUP$', poll)
         )
 
       } else {
@@ -2373,21 +2373,21 @@ if (COLLATE_MOBS) {
           any.missing = FALSE,
           finite = TRUE,
           names = 'unique',
-          .var.name = paste0('OBSERVED_POLLS_EMEP_LINK$', poll)
+          .var.name = paste0('MOBS_VARS_LOOKUP$', poll)
         )
       }
     }
   )
 
   invalid_observed_poll_links = setdiff(
-    names(OBSERVED_POLLS_EMEP_LINK),
+    names(MOBS_VARS_LOOKUP),
     OBSERVED_POLLS
   )
 
   if (length(invalid_observed_poll_links) > 0) {
     stop(
       paste0(
-        "OBSERVED_POLLS_EMEP_LINK contains pollutants not listed in ",
+        "MOBS_VARS_LOOKUP contains pollutants not listed in ",
         "OBSERVED_POLLS:\n  ",
         paste(
           invalid_observed_poll_links,
@@ -8766,9 +8766,9 @@ if (COLLATE_MOBS) {
   )
   
   # Link the requested observed pollutants to their corresponding
-  # EMEP variables.
+  # model variables.
   
-  mobs_polls = OBSERVED_POLLS_EMEP_LINK[
+  mobs_polls = MOBS_VARS_LOOKUP[
     OBSERVED_POLLS
   ] %>%
     purrr::compact() %>%
@@ -8793,55 +8793,9 @@ if (COLLATE_MOBS) {
     'uemep'
   )
   
-  # Translate EMEP variable names to uEMEP equivalents where required.
-
-  if (mobs_is_uemep) {
-  
-    mobs_polls = purrr::map(
-      mobs_polls,
-      function(emep_vars) {
-  
-        uemep_vars = names(UEMEP_EMEP_VAR_LINK)[
-          match(
-            names(emep_vars),
-            unname(UEMEP_EMEP_VAR_LINK)
-          )
-        ]
-  
-        if (anyNA(uemep_vars)) {
-          stop(
-            "No uEMEP equivalent was found for EMEP MOBS variable(s): ",
-            paste(
-              names(emep_vars)[is.na(uemep_vars)],
-              collapse = ', '
-            ),
-            call. = FALSE
-          )
-        }
-  
-        purrr::set_names(
-          unname(emep_vars),
-          uemep_vars
-        )
-      }
-    )
-  }
-  
   mobs_first_var = names(mobs_polls[[1]])[1]
   
   if (mobs_is_uemep) {
-  
-    mobs_first_var = names(UEMEP_EMEP_VAR_LINK)[
-      match(mobs_first_var, unname(UEMEP_EMEP_VAR_LINK))
-    ]
-  
-    if (is.na(mobs_first_var)) {
-      stop(
-        "Could not find a uEMEP variable corresponding to the ",
-        "first requested MOBS variable.",
-        call. = FALSE
-      )
-    }
   
     emep_slice = read_uemep(
       uemep_fname = mobs_domain_file,
@@ -9323,6 +9277,326 @@ if (COLLATE_MOBS) {
       "{length(mobs_data_pths)} site MOBS files written to {data_pth_out}"
     )
   )
+  
+  # MOBS collation README
+  
+  # Count valid model-observation pairs for each site and pollutant.
+  
+  mobs_pair_counts = mobs_list %>%
+    purrr::map_dfr(
+      function(x) {
+        x %>%
+          dplyr::group_by(code, var) %>%
+          dplyr::summarise(
+            n_pairs = sum(
+              is.finite(obs) & is.finite(mod)
+            ),
+            .groups = 'drop'
+          )
+      }
+    )
+  
+  mobs_pair_counts = successful_mobs %>%
+    dplyr::left_join(
+      mobs_pair_counts,
+      by = c('code', 'obs_var' = 'var')
+    ) %>%
+    dplyr::mutate(
+      n_pairs = tidyr::replace_na(n_pairs, 0L)
+    )
+  
+  # Site names.
+  
+  mobs_site_names = sites_used %>%
+    sf::st_drop_geometry() %>%
+    dplyr::select(
+      code,
+      dplyr::any_of(c('site', 'station'))
+    ) %>%
+    dplyr::distinct(code, .keep_all = TRUE)
+  
+  mobs_site_names$site_name = if ('site' %in% names(mobs_site_names)) {
+    as.character(mobs_site_names$site)
+  } else if ('station' %in% names(mobs_site_names)) {
+    as.character(mobs_site_names$station)
+  } else {
+    mobs_site_names$code
+  }
+  
+  mobs_site_names = mobs_site_names %>%
+    dplyr::select(code, site_name)
+  
+  # Overall pollutant summary.
+  
+  mobs_poll_summary = mobs_pair_counts %>%
+    dplyr::group_by(obs_var) %>%
+    dplyr::summarise(
+      n_sites = dplyr::n_distinct(code),
+      n_pairs = sum(n_pairs),
+      .groups = 'drop'
+    ) %>%
+    dplyr::arrange(obs_var)
+  
+  mobs_poll_text = sprintf(
+    '%-18s %8d %12d',
+    mobs_poll_summary$obs_var,
+    mobs_poll_summary$n_sites,
+    mobs_poll_summary$n_pairs
+  )
+  
+  # Site-by-site summary.
+  
+  mobs_site_summary = mobs_pair_counts %>%
+    dplyr::left_join(
+      mobs_site_names,
+      by = 'code'
+    ) %>%
+    dplyr::mutate(
+      site_name = dplyr::coalesce(site_name, code),
+      poll_text = paste0(
+        obs_var,
+        ' (',
+        n_pairs,
+        ')'
+      )
+    ) %>%
+    dplyr::arrange(site_name, obs_var) %>%
+    dplyr::group_by(code, site_name) %>%
+    dplyr::summarise(
+      pollutants = paste(poll_text, collapse = ', '),
+      .groups = 'drop'
+    )
+  
+  site_width = max(
+    24,
+    nchar(mobs_site_summary$site_name)
+  )
+  
+  mobs_site_text = sprintf(
+    '%-*s  %-12s  %s',
+    site_width,
+    mobs_site_summary$site_name,
+    mobs_site_summary$code,
+    mobs_site_summary$pollutants
+  )
+  
+  # Model variable mappings actually used.
+  
+  successful_polls = mobs_poll_summary$obs_var
+  
+  mobs_mapping_text = purrr::map_chr(
+    successful_polls,
+    function(obs_var) {
+  
+      model_vars = mobs_polls[[obs_var]]
+  
+      model_var_text = paste(
+        paste0(
+          unname(model_vars),
+          ' * ',
+          names(model_vars)
+        ),
+        collapse = ' + '
+      )
+  
+      paste0(
+        obs_var,
+        ' = ',
+        model_var_text
+      )
+    }
+  )
+  
+  # Input files and directories.
+  
+  model_files = unique(
+    mobs_iterator$emep_file[is_ok]
+  )
+  
+  obs_directories = unique(
+    dirname(mobs_iterator$obs_file[is_ok])
+  )
+  
+  # Basic collation information.
+  
+  mobs_readme = c(
+    'MOBS COLLATION SUMMARY',
+    '======================',
+    '',
+    paste0(
+      'Collated: ',
+      format(Sys.time(), tz = 'UTC', usetz = TRUE)
+    ),
+    '',
+    'Model input file(s):',
+    paste0('  ', model_files),
+    '',
+    'Observation data directories:',
+    paste0('  ', obs_directories),
+    '',
+    'Modelled period:',
+    paste0('  Start: ', test_time_range$first_time),
+    paste0('  End (exclusive): ', test_time_range$last_time),
+    '',
+    'COLLATION RESULTS',
+    '=================',
+    '',
+    paste0(
+      'Sites collated: ',
+      nrow(mobs_site_summary)
+    ),
+    paste0(
+      'Site-pollutant combinations successful: ',
+      sum(is_ok)
+    ),
+    paste0(
+      'Site-pollutant combinations failed: ',
+      sum(!is_ok)
+    ),
+    paste0(
+      'Valid model-observation pairs: ',
+      sum(mobs_pair_counts$n_pairs)
+    ),
+    '',
+    sprintf(
+      '%-18s %8s %12s',
+      'Pollutant',
+      'Sites',
+      'Valid pairs'
+    ),
+    mobs_poll_text,
+    '',
+    'MODEL VARIABLE MAPPING',
+    '======================',
+    '',
+    mobs_mapping_text
+  )
+  
+  # Include aggregation criteria only when applicable.
+
+  obs_resolutions = unique(
+    as.character(mobs_iterator$obs_time_resolution[is_ok])
+  )
+  
+  uemep_averaged = mobs_is_uemep &&
+    length(get_nc_time(mobs_domain_file)) == 1
+  
+  interval_aggregation = any(
+    !tolower(obs_resolutions) %in% c('hour', 'hourly')
+  )
+  
+  if (uemep_averaged) {
+  
+    mobs_readme = c(
+      mobs_readme,
+      '',
+      'AGGREGATION AND COVERAGE',
+      '========================',
+      '',
+      'Model output: period-averaged uEMEP concentrations',
+      paste0(
+        'Observation time resolution(s): ',
+        paste(obs_resolutions, collapse = ', ')
+      ),
+      'Observations averaged over the modelled period.',
+      paste0(
+        'Minimum observational data capture: ',
+        MOBS_THRESHOLD,
+        '%'
+      )
+    )
+  
+  } else if (interval_aggregation) {
+  
+    aggregation_methods = ifelse(
+      stringr::str_detect(
+        successful_polls,
+        '(_dep|_wdep|_ddep)$'
+      ),
+      'sum',
+      'mean'
+    ) %>%
+      unique()
+  
+    mobs_readme = c(
+      mobs_readme,
+      '',
+      'AGGREGATION AND COVERAGE',
+      '========================',
+      '',
+      paste0(
+        'Observation time resolution(s): ',
+        paste(obs_resolutions, collapse = ', ')
+      ),
+      paste0(
+        'Aggregation method(s): ',
+        paste(aggregation_methods, collapse = ', ')
+      ),
+      'Minimum model coverage within observation intervals:'
+    )
+  
+    if ('mean' %in% aggregation_methods) {
+      mobs_readme = c(
+        mobs_readme,
+        paste0(
+          '  Mean: ',
+          MOBS_ACCEPTABLE_MODEL_COVERAGE$mean,
+          '%'
+        )
+      )
+    }
+  
+    if ('sum' %in% aggregation_methods) {
+      mobs_readme = c(
+        mobs_readme,
+        paste0(
+          '  Sum: ',
+          MOBS_ACCEPTABLE_MODEL_COVERAGE$sum,
+          '%'
+        )
+      )
+    }
+  }
+  
+  mobs_readme = c(
+    mobs_readme,
+    '',
+    'SITES AND COLLATED POLLUTANTS',
+    '============================',
+    '',
+    sprintf(
+      '%-*s  %-12s  %s',
+      site_width,
+      'Site',
+      'Code',
+      'Pollutants (valid pairs)'
+    ),
+    strrep('-', site_width + 45),
+    mobs_site_text,
+    '',
+    'The number in brackets is the number of records with',
+    'both a finite observed and a finite modelled value.',
+    'For period-averaged uEMEP output, this is generally',
+    'one pair per site and pollutant.',
+    ''
+  )
+  
+  readme_pth = fs::path(
+    data_pth_out,
+    'MOBS_collation_README.txt'
+  )
+  
+  writeLines(
+    mobs_readme,
+    con = readme_pth
+  )
+  
+  logger::log_info(
+    glue::glue(
+      "MOBS collation README written to {readme_pth}"
+    )
+  )
+  
 }
 
 qaqc_task_timings[['Collate mobs']] = tibble::tibble(
@@ -9361,9 +9635,9 @@ mobs_var_params = OBSERVED_POLLS %>%
   purrr::map_chr(function(var_nm) {
     
     var_param_nm = if (
-      var_nm %in% names(OBSERVED_POLLS_EMEP_LINK)
+      var_nm %in% names(MOBS_VARS_LOOKUP)
     ) {
-      OBSERVED_POLLS_EMEP_LINK[[var_nm]]
+      MOBS_VARS_LOOKUP[[var_nm]]
     } else {
       var_nm
     }
