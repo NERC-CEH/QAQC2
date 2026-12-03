@@ -155,27 +155,87 @@ if (ref_submitted && (!exists('REF_CRS') || is.null(REF_CRS))) {
 
 # Load variable parameters ------------------------------------------------
 
-checkmate::assert_string(
+# Validate variable parameter files.
+
+checkmate::assert_character(
   EMEP_VAR_PARAMS_FILE,
-  min.chars = 1
+  min.len = 1,
+  min.chars = 1,
+  any.missing = FALSE
 )
 
-checkmate::assert_file_exists(
-  EMEP_VAR_PARAMS_FILE
+purrr::walk(
+  EMEP_VAR_PARAMS_FILE,
+  checkmate::assert_file_exists
 )
 
- source(EMEP_VAR_PARAMS_FILE)
+# Source each parameter file and retrieve its variable list.
 
-if (!exists('EMEP_VAR_PARAMS_LIST')) {
+var_params_lists = purrr::map(
+  EMEP_VAR_PARAMS_FILE,
+  function(file) {
+
+    env = new.env(parent = globalenv())
+
+    sys.source(
+      file,
+      envir = env
+    )
+
+    list_names = intersect(
+      c('EMEP_VAR_PARAMS_LIST', 'UEMEP_VAR_PARAMS_LIST'),
+      ls(env, all.names = TRUE)
+    )
+
+    if (length(list_names) != 1) {
+      stop(
+        "Expected exactly one variable parameter list in:\n  ",
+        file,
+        call. = FALSE
+      )
+    }
+
+    params = get(
+      list_names,
+      envir = env,
+      inherits = FALSE
+    )
+
+    checkmate::assert_list(
+      params,
+      min.len = 1,
+      names = 'unique'
+    )
+
+    params
+  }
+)
+
+# Check for duplicate variable names across files.
+
+all_var_names = unlist(
+  purrr::map(var_params_lists, names),
+  use.names = FALSE
+)
+
+duplicate_vars = unique(
+  all_var_names[duplicated(all_var_names)]
+)
+
+if (length(duplicate_vars) > 0) {
   stop(
-    paste0(
-      "The EMEP variable parameter file did not create ",
-      "EMEP_VAR_PARAMS_LIST:\n  ",
-      EMEP_VAR_PARAMS_FILE
-    ),
+    "Duplicate variable definitions in parameter files:\n  ",
+    paste(duplicate_vars, collapse = '\n  '),
     call. = FALSE
   )
 }
+
+# Combine into the existing parameter list used by QAQC.
+
+EMEP_VAR_PARAMS_LIST = do.call(
+  c,
+  var_params_lists
+)
 
 # load qaqc input files
 
@@ -358,24 +418,85 @@ EMEP_domains = purrr::set_names(
   domain_setup$domain
 )
 
-# Use the most nested submitted domain for date-range extraction.
+
+# DETERMINE TEST AND REFERENCE MODELLED PERIODS
+# Use the most nested submitted Test domain for date-range extraction.
 
 test_date_dir = domain_setup %>%
   dplyr::slice_tail(n = 1) %>%
   dplyr::pull(test_dir) %>%
   purrr::pluck(1)
 
-test_date_file = select_emep_file_from_dir(
+# Select the general Test output file and identify the model format.
+
+test_file = select_emep_file_from_dir(
   EMEP_dir = test_date_dir,
-  most_resolved = TRUE
+  file_tag = TEST_EMEP_FILE_TAG
 )
+
+if (is.null(test_file)) {
+  stop(
+    "Could not find the requested Test EMEP/uEMEP output file.",
+    call. = FALSE
+  )
+}
+
+test_output_format = detect_emep_output_format(
+  test_file
+)
+
+# For standard EMEP without a custom file tag, use the most temporally
+# resolved output to determine the modelled period.
+# Otherwise, use the explicitly selected file.
+
+test_date_file = if (
+  test_output_format == 'emep' &&
+  is.null(TEST_EMEP_FILE_TAG)
+) {
+
+  select_emep_file_from_dir(
+    EMEP_dir = test_date_dir,
+    most_resolved = TRUE
+  )
+
+} else {
+
+  test_file
+}
+
+# Validate Test date overrides.
+
+if (
+  xor(
+    is.null(TEST_START_DATE),
+    is.null(TEST_END_DATE)
+  )
+) {
+  stop(
+    "TEST_START_DATE and TEST_END_DATE must both be specified.",
+    call. = FALSE
+  )
+}
+
+test_dates_overridden =
+  !is.null(TEST_START_DATE) &&
+  !is.null(TEST_END_DATE)
+
+if (
+  test_output_format == 'emep' &&
+  !is.null(TEST_EMEP_FILE_TAG) &&
+  !test_dates_overridden
+) {
+  stop(
+    "TEST_START_DATE and TEST_END_DATE are required when ",
+    "TEST_EMEP_FILE_TAG is specified for standard EMEP output.",
+    call. = FALSE
+  )
+}
 
 # Determine Test modelled period.
 
-if (
-  !is.null(TEST_START_DATE) &&
-    !is.null(TEST_END_DATE)
-) {
+if (test_dates_overridden) {
 
   test_time_range = override_emep_time_range(
     time_range = NULL,
@@ -396,7 +517,7 @@ if (
   )
 }
 
-
+# REFERENCE
 # Use the most nested submitted Reference domain for date-range extraction.
 
 ref_date_dir = if (ref_submitted) {
@@ -414,7 +535,41 @@ ref_date_dir = if (ref_submitted) {
   NULL
 }
 
-ref_date_file = if (!is.null(ref_date_dir)) {
+# Select the general Reference output file and identify the model format.
+
+ref_file = if (!is.null(ref_date_dir)) {
+
+  select_emep_file_from_dir(
+    EMEP_dir = ref_date_dir,
+    file_tag = REF_EMEP_FILE_TAG
+  )
+
+} else {
+
+  NULL
+}
+
+if (ref_submitted && is.null(ref_file)) {
+  stop(
+    "Could not find the requested Reference EMEP/uEMEP output file.",
+    call. = FALSE
+  )
+}
+
+ref_output_format = detect_emep_output_format(
+  ref_file
+)
+
+# Select the file used for Reference date-range extraction.
+
+ref_date_file = if (!ref_submitted) {
+
+  NULL
+
+} else if (
+  ref_output_format == 'emep' &&
+  is.null(REF_EMEP_FILE_TAG)
+) {
 
   select_emep_file_from_dir(
     EMEP_dir = ref_date_dir,
@@ -423,9 +578,40 @@ ref_date_file = if (!is.null(ref_date_dir)) {
 
 } else {
 
-  NULL
+  ref_file
 }
 
+# Validate Reference date overrides.
+
+if (
+  ref_submitted &&
+  xor(
+    is.null(REF_START_DATE),
+    is.null(REF_END_DATE)
+  )
+) {
+  stop(
+    "REF_START_DATE and REF_END_DATE must both be specified.",
+    call. = FALSE
+  )
+}
+
+ref_dates_overridden =
+  !is.null(REF_START_DATE) &&
+  !is.null(REF_END_DATE)
+
+if (
+  ref_submitted &&
+  ref_output_format == 'emep' &&
+  !is.null(REF_EMEP_FILE_TAG) &&
+  !ref_dates_overridden
+) {
+  stop(
+    "REF_START_DATE and REF_END_DATE are required when ",
+    "REF_EMEP_FILE_TAG is specified for standard EMEP output.",
+    call. = FALSE
+  )
+}
 
 # Determine Reference modelled period.
 
@@ -433,10 +619,7 @@ if (!ref_submitted) {
 
   ref_time_range = NULL
 
-} else if (
-  !is.null(REF_START_DATE) &&
-    !is.null(REF_END_DATE)
-) {
+} else if (ref_dates_overridden) {
 
   ref_time_range = override_emep_time_range(
     time_range = NULL,
@@ -1683,11 +1866,33 @@ if (SUMMARY_MAP_TASKS) {
     NULL
   }
   
+  # Identify summary-map output formats.
+
+  summary_test_format = detect_emep_output_format(
+    summary_map_validation_file
+  )
+  
+  summary_ref_format = detect_emep_output_format(
+    summary_map_ref_validation_file
+  )
+  
+  # Resolve cross-model variable mapping where required.
+  
+  summary_ref_var_map = if (
+    identical(summary_test_format, 'uemep') &&
+    identical(summary_ref_format, 'emep')
+  ) {
+    UEMEP_EMEP_VAR_LINK
+  } else {
+    NULL
+  }
+  
   validated_summary_map_vars = resolve_summary_map_vars(
     selection = SUMMARY_MAP_VARS,
     test_file = summary_map_validation_file,
     ref_file = summary_map_ref_validation_file,
-    var_params_list = EMEP_VAR_PARAMS_LIST
+    var_params_list = EMEP_VAR_PARAMS_LIST,
+    ref_var_map = summary_ref_var_map
   )
   
   if (length(validated_summary_map_vars) == 0) {
@@ -1824,6 +2029,25 @@ if (SUMMARY_MAP_TASKS) {
         ),
         call. = FALSE
       )
+    }
+    
+    # Difference maps require difference calculations to be enabled.
+
+    if (!SUMMARY_MAP_PLOT_DIFF) {
+    
+      invalid_diff_types = intersect(
+        INTERACTIVE_SUMMARY_MAP_TYPES,
+        c('absdiff', 'reldiff')
+      )
+    
+      if (length(invalid_diff_types) > 0) {
+        stop(
+          "INTERACTIVE_SUMMARY_MAP_TYPES includes difference maps, but ",
+          "SUMMARY_MAP_PLOT_DIFF is FALSE:\n  ",
+          paste(invalid_diff_types, collapse = '\n  '),
+          call. = FALSE
+        )
+      }
     }
   
     # Maximum number of interactive maps.
@@ -6817,6 +7041,27 @@ if (create_summary_map_data) {
     workers = workers_used
   )
   
+  summary_test_file = select_emep_file_from_dir(
+    EMEP_dir = domain_setup$test_dir[[1]],
+    file_tag = SUMMARY_MAP_TEST_FILE_TAG
+  )
+  
+  summary_ref_dir = domain_setup$ref_dir %>%
+    purrr::compact() %>%
+    purrr::pluck(1, .default = NULL)
+  
+  summary_ref_file = if (!is.null(summary_ref_dir)) {
+    select_emep_file_from_dir(
+      EMEP_dir = summary_ref_dir,
+      file_tag = SUMMARY_MAP_REF_FILE_TAG
+    )
+  } else {
+    NULL
+  }
+  
+  summary_test_format = detect_emep_output_format(summary_test_file)
+  summary_ref_format = detect_emep_output_format(summary_ref_file)
+  
   summary_map_data = summary_map_vars %>%
     purrr::set_names() %>%
     furrr::future_map(
@@ -6868,6 +7113,24 @@ if (create_summary_map_data) {
             default = NULL
           )
         
+        ref_var = NULL
+        
+        if (
+          length(calculation_vars) == 1 &&
+          !is.null(summary_ref_var_map)
+        ) {
+        
+          ref_var = summary_ref_var_map[[emep_var]]
+        
+          if (is.null(ref_var)) {
+            stop(
+              "No Reference variable mapping defined for: ",
+              emep_var,
+              call. = FALSE
+            )
+          }
+        }
+        
         this_diff = build_emep_diff_list(
           domain_setup = domain_setup,
           emep_var = calculation_vars,
@@ -6881,7 +7144,9 @@ if (create_summary_map_data) {
           z_index_ref = effective_ref_z_index,
           test_summary_fun = test_summary_stat,
           ref_summary_fun = ref_summary_stat,
-          diff_direction = diff_direction
+          diff_direction = diff_direction,
+          ref_var = ref_var,
+          calculate_diff = SUMMARY_MAP_PLOT_DIFF
         )
         
         this_diff = apply_domain_filters_stars(
@@ -6933,7 +7198,11 @@ if (create_summary_map_data) {
           'apply_domain_filters_stars',
           'apply_domain_crop',
           'apply_domain_mask',
-          'as_domain_polygon_sf'
+          'as_domain_polygon_sf',
+          'read_uemep',
+          'detect_emep_output_format',
+          'summary_ref_var_map',
+          'SUMMARY_MAP_PLOT_DIFF'
         )
       )
     )
@@ -6978,7 +7247,7 @@ if (create_summary_map_data) {
         
         plot_reldiff = get_var_param(
           var = var,
-          key = 'plot_reldiff',
+          key = c('maps', 'plot_reldiff'),
           var_params_list = EMEP_VAR_PARAMS_LIST,
           default = TRUE
         )
@@ -8518,15 +8787,81 @@ if (COLLATE_MOBS) {
   
   mobs_domain_file = select_emep_file_from_dir(
     EMEP_dir = mobs_model_dir,
-    file_tag = 'fullrun'
+    file_tag = TEST_EMEP_FILE_TAG
   )
   
-  emep_slice = read_emep(
-    mobs_domain_file,
-    emep_var = names(mobs_polls[[1]])[1],
-    emep_crs = TEST_CRS,
-    proxy = FALSE
+  mobs_is_uemep = identical(
+    detect_emep_output_format(mobs_domain_file),
+    'uemep'
   )
+  
+  # Translate EMEP variable names to uEMEP equivalents where required.
+
+  if (mobs_is_uemep) {
+  
+    mobs_polls = purrr::map(
+      mobs_polls,
+      function(emep_vars) {
+  
+        uemep_vars = names(UEMEP_EMEP_VAR_LINK)[
+          match(
+            names(emep_vars),
+            unname(UEMEP_EMEP_VAR_LINK)
+          )
+        ]
+  
+        if (anyNA(uemep_vars)) {
+          stop(
+            "No uEMEP equivalent was found for EMEP MOBS variable(s): ",
+            paste(
+              names(emep_vars)[is.na(uemep_vars)],
+              collapse = ', '
+            ),
+            call. = FALSE
+          )
+        }
+  
+        purrr::set_names(
+          unname(emep_vars),
+          uemep_vars
+        )
+      }
+    )
+  }
+  
+  mobs_first_var = names(mobs_polls[[1]])[1]
+  
+  if (mobs_is_uemep) {
+  
+    mobs_first_var = names(UEMEP_EMEP_VAR_LINK)[
+      match(mobs_first_var, unname(UEMEP_EMEP_VAR_LINK))
+    ]
+  
+    if (is.na(mobs_first_var)) {
+      stop(
+        "Could not find a uEMEP variable corresponding to the ",
+        "first requested MOBS variable.",
+        call. = FALSE
+      )
+    }
+  
+    emep_slice = read_uemep(
+      uemep_fname = mobs_domain_file,
+      uemep_var = mobs_first_var,
+      proxy = FALSE,
+      time_index = 1
+    )
+  
+  } else {
+  
+    emep_slice = read_emep(
+      mobs_domain_file,
+      emep_var = mobs_first_var,
+      emep_crs = TEST_CRS,
+      proxy = FALSE,
+      time_index = 1
+    )
+  }
   
   sites_in = get_sites_in_domain(
     sites_available,
@@ -8643,29 +8978,6 @@ if (COLLATE_MOBS) {
       !is.na(j),
       !is.na(obs_file)
     )
-  
-  select_required_emep_file = function(
-    emep_dir,
-    resolution
-  ) {
-    
-    emep_file = select_emep_file_from_dir(
-      EMEP_dir = emep_dir,
-      file_tag = resolution
-    )
-    
-    if (length(emep_file) == 0) {
-      stop(
-        'No EMEP ',
-        resolution,
-        ' file was found, but this temporal resolution is required ',
-        'by the submitted observation data.',
-        call. = FALSE
-      )
-    }
-    
-    emep_file
-  }
   
   mobs_resolutions = mobs_iterator %>%
   dplyr::distinct(
@@ -8784,6 +9096,8 @@ if (COLLATE_MOBS) {
       collate_emep_mobs
     ),
     acceptable_model_coverage = MOBS_ACCEPTABLE_MODEL_COVERAGE,
+    model_time_range = test_time_range,
+    obs_coverage_threshold = MOBS_THRESHOLD,
     .options = furrr::furrr_options(
       seed = TRUE
     )
@@ -10024,7 +10338,7 @@ qaqc_task_timings[['MOBS time series prep']] = tibble::tibble(
 )
 ```
 
-```{r save-mobs-tseries-pdfs, eval = PLOT_MOBS_TSERIES && SAVE_STATIC_OUTPUTS}
+```{r save-mobs-tseries-pdfs, eval = PLOT_MOBS_TSERIES && SAVE_STATIC_OUTPUTS && length(mobs_plotlist) > 0}
 
 save_mobs_tseries_task_start = Sys.time()
 
@@ -10120,7 +10434,7 @@ qaqc_task_timings[['Save MOBS time series to PDF']] = tibble::tibble(
 
 ```
 
-```{r prepare-mobs-tseries-text-flags, echo = FALSE, eval = PLOT_MOBS_TSERIES}
+```{r prepare-mobs-tseries-text-flags, echo = FALSE, eval = PLOT_MOBS_TSERIES && length(mobs_plotlist) > 0}
 mobs_report_tseries_period = parse_mobs_tseries_period(
   MOBS_STATION_REPORT_TSERIES_PERIOD %||% NULL
 )
@@ -10302,7 +10616,8 @@ show_ref_tseries_note = purrr::map2_lgl(
 ```{r mobs_tseries_user_text, results='asis'}
 
 if (
-  isTRUE(PLOT_MOBS_TSERIES)
+  isTRUE(PLOT_MOBS_TSERIES) &&
+  length(report_site_codes_used) > 0
 ) {
 
   cat('## Time series plots\n\n')
@@ -10354,9 +10669,9 @@ if (
 }
 ```
 
-```{r mobs_report_plot_tseries, eval = PLOT_MOBS_TSERIES && exists('sites_geo_map_sub') && nrow(sites_geo_map_sub) != 0, results = 'asis'}
+```{r mobs_report_plot_tseries, eval = PLOT_MOBS_TSERIES && length(report_site_codes_used) > 0 && exists('sites_geo_map_sub') && nrow(sites_geo_map_sub) != 0, results = 'asis'}
 
-if (length(MOBS_STATION_REPORT_TSERIES) > 0) {
+if (length(report_site_codes_used) > 0) {
 
   # Prepare interactive MOBS time series for the report.
   
@@ -10691,6 +11006,22 @@ if (length(MOBS_STATION_REPORT_TSERIES) > 0) {
 evaluate_mobs_task_start = Sys.time()
 # Prepare regular MOBS data for evaluation.
 
+# Add site metadata to regular site-level modstats.
+site_meta_for_stats = sites_geo %>%
+  sf::st_drop_geometry() %>%
+  dplyr::select(
+    dplyr::any_of(c(
+      'code',
+      'site',
+      'station',
+      MOBS_GROUPING_VAR
+    ))
+  ) %>%
+  dplyr::distinct(
+    code,
+    .keep_all = TRUE
+  )
+
 mobs_regular_eval = mobs_list %>%
   purrr::map(function(mobs) {
 
@@ -10716,108 +11047,48 @@ mobs_regular_eval = mobs_list %>%
       )
   })
 
-
-# Calculate temporal modstats for each site.
-test_mobs_regular_site_stats = mobs_regular_eval %>%
-  purrr::map_dfr(
-    calculate_modstats,
-    modstats = MODSTATS_STATS,
-    type = c('code', 'var'),
-    pretty_format = FALSE
-  ) %>%
-  dplyr::filter(n > 0) %>%
-  dplyr::group_by(var)
-
-
-# Add site metadata to regular site-level modstats.
-site_meta_for_stats = sites_geo %>%
-  sf::st_drop_geometry() %>%
-  dplyr::select(
-    dplyr::any_of(c(
-      'code',
-      'site',
-      'station',
-      MOBS_GROUPING_VAR
-    ))
-  ) %>%
-  dplyr::distinct(
-    code,
-    .keep_all = TRUE
+mobs_regular_eval = mobs_regular_eval %>%
+  purrr::compact() %>%
+  purrr::keep(
+    ~ nrow(.x) > 0
   )
 
+test_mobs_regular_site_means = tibble::tibble(
+  code = character(),
+  var = character(),
+  obs = numeric(),
+  mod = numeric()
+)
 
-test_mobs_regular_site_stats = test_mobs_regular_site_stats %>%
-  dplyr::ungroup() %>%
-  dplyr::left_join(
-    site_meta_for_stats,
-    by = 'code'
-  ) %>%
-  dplyr::mutate(
-    run = test_label
-  ) %>%
-  dplyr::relocate(
-    run,
-    code,
-    dplyr::any_of(
-      c(
-        'site',
-        'station',
-        MOBS_GROUPING_VAR
-      )
-    ),
-    var
-  ) %>%
-  format_mobs_group_labels(
-    grouping_var = MOBS_GROUPING_VAR,
-    missing_label = 'All sites'
-  ) %>%
-  dplyr::arrange(
-    code,
-    dplyr::across(
-      dplyr::any_of(
-        c(
-          'site',
-          'station'
-        )
-      )
-    ),
-    get_var_order_index(
-      var,
-      EMEP_VAR_PARAMS_LIST
-    ),
-    var
-  )
+# initialise
+test_mobs_regular_site_stats = NULL
 
-test_mobs_regular_site_stats %>%
-  dplyr::group_by(var) %>%
-  dplyr::group_split() %>%
-  purrr::walk(function(df) {
+if (length(mobs_regular_eval) > 0) {
 
-    this_var = unique(df$var)
+  # Calculate site-level modstats for regular observations.
 
-    readr::write_csv(
-      df,
-      fs::path(
-        tables_pth_out,
-        stringr::str_glue(
-          'Mobs_modstats_{this_var}.csv'
-        )
-      )
+  test_mobs_regular_site_stats = mobs_regular_eval %>%
+    purrr::map_dfr(
+      calculate_modstats,
+      modstats = MODSTATS_STATS,
+      type = c('code', 'var'),
+      pretty_format = FALSE
+    ) %>%
+    dplyr::filter(n > 0)
+
+  # Calculate modelled-period means for each site.
+
+  test_mobs_regular_site_means = mobs_regular_eval %>%
+    purrr::map_dfr(
+      summarise_mobs,
+      avg_time = 'period',
+      summary_stat = 'mean',
+      data_thresh = MOBS_THRESHOLD,
+      drop_na_mod = TRUE,
+      start_date = NULL,
+      end_date = NULL
     )
-  })
-
-
-# Calculate modelled-period means for each site.
-test_mobs_regular_site_means = mobs_regular_eval %>%
-  purrr::map_dfr(
-    summarise_mobs,
-    avg_time = 'period',
-    summary_stat = 'mean',
-    data_thresh = MOBS_THRESHOLD,
-    drop_na_mod = TRUE,
-    start_date = NULL,
-    end_date = NULL
-  )
+}
 
 # Prepare interval MOBS data for evaluation.
 
@@ -10852,6 +11123,100 @@ mobs_interval_eval = mobs_list %>%
       )
   })
 
+# Calculate site-level modstats for interval observations.
+
+mobs_interval_eval_valid = mobs_interval_eval %>%
+  purrr::compact() %>%
+  purrr::map(
+    ~ .x %>%
+      dplyr::filter(
+        is.finite(obs),
+        is.finite(mod),
+        is.finite(interval_hours),
+        interval_hours > 0
+      )
+  ) %>%
+  purrr::keep(
+    ~ nrow(.x) > 0
+  )
+
+test_mobs_interval_site_stats = if (
+  length(mobs_interval_eval_valid) > 0
+) {
+
+  mobs_interval_eval_valid %>%
+    purrr::map_dfr(
+      calculate_modstats,
+      modstats = MODSTATS_STATS,
+      type = c('code', 'var'),
+      pretty_format = FALSE
+    ) %>%
+    dplyr::filter(n > 0)
+
+} else {
+
+  NULL
+}
+
+# Combine site-level statistics from regular and interval observations.
+
+test_mobs_site_stats = dplyr::bind_rows(
+  test_mobs_regular_site_stats,
+  test_mobs_interval_site_stats
+)
+
+if (nrow(test_mobs_site_stats) > 0) {
+
+  test_mobs_site_stats = test_mobs_site_stats %>%
+    dplyr::left_join(
+      site_meta_for_stats,
+      by = 'code'
+    ) %>%
+    dplyr::mutate(
+      run = test_label
+    ) %>%
+    dplyr::relocate(
+      run,
+      code,
+      dplyr::any_of(
+        c('site', 'station', MOBS_GROUPING_VAR)
+      ),
+      var
+    ) %>%
+    format_mobs_group_labels(
+      grouping_var = MOBS_GROUPING_VAR,
+      missing_label = 'All sites'
+    ) %>%
+    dplyr::arrange(
+      code,
+      dplyr::across(
+        dplyr::any_of(c('site', 'station'))
+      ),
+      get_var_order_index(
+        var,
+        EMEP_VAR_PARAMS_LIST
+      ),
+      var
+    )
+
+  # Save site-level statistics for each variable.
+
+  test_mobs_site_stats %>%
+    dplyr::group_by(var) %>%
+    dplyr::group_split() %>%
+    purrr::walk(function(df) {
+
+      this_var = unique(df$var)
+
+      readr::write_csv(
+        df,
+        fs::path(
+          tables_pth_out,
+          stringr::str_glue('Mobs_modstats_{this_var}.csv')
+        )
+      )
+    })
+}
 
 # Calculate duration-weighted modelled-period means for each site.
 
@@ -10943,6 +11308,13 @@ test_mobs_site_means = dplyr::bind_rows(
   test_mobs_regular_site_means,
   test_mobs_interval_site_means
 )
+
+if (nrow(test_mobs_site_means) == 0) {
+  stop(
+    "No valid model-observation pairs are available for MOBS evaluation.",
+    call. = FALSE
+  )
+}
 
 test_mobs_site_means = test_mobs_site_means %>%
   dplyr::left_join(
@@ -11328,6 +11700,167 @@ if (nrow(testref_interval_obs_mismatch) > 0) {
   )
 }
 
+# Match averaged uEMEP Test data with regular EMEP Reference data.
+# Existing interval-to-interval pairs are retained.
+
+testref_is_uemep = identical(
+  detect_emep_output_format(
+    select_emep_file_from_dir(
+      EMEP_dir = test_date_dir,
+      file_tag = TEST_EMEP_FILE_TAG
+    )
+  ),
+  'uemep'
+)
+
+if (
+  testref_is_uemep &&
+  nrow(testref_test_interval_df) > 0 &&
+  nrow(testref_ref_regular_df) > 0
+) {
+
+  # The averaged Test output cannot be restricted to a shorter
+  # comparison period.
+
+  if (
+    testref_start_date != test_time_range$first_time ||
+    testref_end_date != test_time_range$last_time
+  ) {
+    stop(
+      "Annual uEMEP MOBS comparisons require the Reference ",
+      "to cover the complete Test modelling period.",
+      call. = FALSE
+    )
+  }
+
+  # Only consider Test intervals representing the complete
+  # modelled period, excluding those already matched to
+  # Reference intervals.
+
+  averaged_test = testref_test_interval_df %>%
+    dplyr::filter(
+      start_date == test_time_range$first_time,
+      end_date == test_time_range$last_time,
+      is.finite(obs),
+      is.finite(mod)
+    ) %>%
+    dplyr::anti_join(
+      testref_interval_pairs,
+      by = c('code', 'start_date', 'end_date', 'var')
+    ) %>%
+    dplyr::transmute(
+      code,
+      start_date,
+      end_date,
+      var,
+      test_obs = obs,
+      test_mod = mod
+    )
+
+  if (nrow(averaged_test) > 0) {
+
+    # Retrieve the original Reference observation resolution.
+
+    if (!'obs_time_resolution' %in% names(ref_sites_geo)) {
+      stop(
+        "Reference site metadata must contain obs_time_resolution ",
+        "for annual uEMEP comparisons.",
+        call. = FALSE
+      )
+    }
+
+    ref_resolutions = ref_sites_geo %>%
+      sf::st_drop_geometry() %>%
+      dplyr::select(
+        code,
+        obs_time_resolution
+      ) %>%
+      dplyr::distinct()
+
+    if (anyDuplicated(ref_resolutions$code)) {
+      stop(
+        "Reference observation resolution is ambiguous for ",
+        "one or more monitoring sites.",
+        call. = FALSE
+      )
+    }
+
+    # Pair Test annual means with Reference regular records.
+
+    testref_averaged_pairs = averaged_test %>%
+      dplyr::inner_join(
+        ref_resolutions,
+        by = 'code'
+      ) %>%
+      dplyr::filter(
+        obs_time_resolution %in% c('hour', 'day')
+      ) %>%
+      dplyr::inner_join(
+        testref_ref_regular_df,
+        by = c('code', 'var')
+      ) %>%
+      dplyr::filter(
+        date >= start_date,
+        date < end_date
+      ) %>%
+      dplyr::group_by(
+        code,
+        start_date,
+        end_date,
+        var,
+        test_obs,
+        test_mod,
+        obs_time_resolution
+      ) %>%
+      dplyr::summarise(
+        ref_n = dplyr::n_distinct(
+          date[is.finite(obs) & is.finite(mod)]
+        ),
+        ref_mod = mean(
+          mod[is.finite(obs) & is.finite(mod)]
+        ),
+        .groups = 'drop'
+      ) %>%
+      dplyr::mutate(
+        interval_hours = as.numeric(
+          difftime(
+            end_date,
+            start_date,
+            units = 'hours'
+          )
+        ),
+        expected_n = dplyr::if_else(
+          obs_time_resolution == 'hour',
+          interval_hours,
+          interval_hours / 24
+        ),
+        ref_coverage = 100 * ref_n / expected_n
+      ) %>%
+      dplyr::filter(
+        ref_coverage >= MOBS_THRESHOLD,
+        ref_n > 0,
+        is.finite(ref_mod)
+      ) %>%
+      dplyr::transmute(
+        code,
+        start_date,
+        end_date,
+        var,
+        test_obs,
+        test_mod,
+        ref_obs = test_obs,
+        ref_mod,
+        interval_hours
+      )
+
+    # Append to the existing matched interval data.
+
+    testref_interval_pairs = dplyr::bind_rows(
+      testref_interval_pairs,
+      testref_averaged_pairs
+    )
+  }
+}
 
 # Create paired Test and Reference interval evaluation datasets.
 
@@ -11353,83 +11886,116 @@ testref_ref_interval_paired = testref_interval_pairs %>%
     interval_hours
   )
 
-# Calculate paired temporal modstats for regular MOBS data.
+# Initialise an empty table when no regular pairs are available.
 
-testref_test_regular_site_stats = calculate_modstats(
-  testref_test_regular_paired,
-  modstats = MODSTATS_STATS,
-  type = c('code', 'var'),
-  pretty_format = FALSE
-) %>%
-  dplyr::filter(
-    n > 0
-  )
+testref_mobs_site_stats = tibble::tibble(
+  run = character(),
+  code = character(),
+  var = character(),
+  n = integer()
+)
+  
+# Calculate paired site-level modstats for regular MOBS data.
 
-testref_ref_regular_site_stats = calculate_modstats(
-  testref_ref_regular_paired,
-  modstats = MODSTATS_STATS,
-  type = c('code', 'var'),
-  pretty_format = FALSE
-) %>%
-  dplyr::filter(
-    n > 0
-  )
+testref_test_regular_site_stats = NULL
+testref_ref_regular_site_stats = NULL
+
+if (nrow(testref_regular_pairs) > 0) {
+
+  testref_test_regular_site_stats = calculate_modstats(
+    testref_test_regular_paired,
+    modstats = MODSTATS_STATS,
+    type = c('code', 'var'),
+    pretty_format = FALSE
+  ) %>%
+    dplyr::filter(n > 0)
+
+  testref_ref_regular_site_stats = calculate_modstats(
+    testref_ref_regular_paired,
+    modstats = MODSTATS_STATS,
+    type = c('code', 'var'),
+    pretty_format = FALSE
+  ) %>%
+    dplyr::filter(n > 0)
+}
+
+
+# Calculate paired site-level modstats for interval MOBS data.
+
+testref_test_interval_site_stats = NULL
+testref_ref_interval_site_stats = NULL
+
+if (nrow(testref_interval_pairs) > 0) {
+
+  testref_test_interval_site_stats = calculate_modstats(
+    testref_test_interval_paired,
+    modstats = MODSTATS_STATS,
+    type = c('code', 'var'),
+    pretty_format = FALSE
+  ) %>%
+    dplyr::filter(n > 0)
+
+  testref_ref_interval_site_stats = calculate_modstats(
+    testref_ref_interval_paired,
+    modstats = MODSTATS_STATS,
+    type = c('code', 'var'),
+    pretty_format = FALSE
+  ) %>%
+    dplyr::filter(n > 0)
+}
+
+
+# Combine regular and interval site-level statistics.
+
+testref_test_site_stats = dplyr::bind_rows(
+  testref_test_regular_site_stats,
+  testref_test_interval_site_stats
+)
+
+testref_ref_site_stats = dplyr::bind_rows(
+  testref_ref_regular_site_stats,
+  testref_ref_interval_site_stats
+)
 
 
 # Add site metadata and run labels.
 
-testref_test_regular_site_stats = testref_test_regular_site_stats %>%
-  dplyr::ungroup() %>%
-  dplyr::left_join(
-    site_meta_for_stats,
-    by = 'code'
-  ) %>%
-  dplyr::mutate(
-    run = test_label
-  )
-
-testref_ref_regular_site_stats = testref_ref_regular_site_stats %>%
-  dplyr::ungroup() %>%
-  dplyr::left_join(
-    site_meta_for_stats,
-    by = 'code'
-  ) %>%
-  dplyr::mutate(
-    run = ref_label
-  )
-
-
-# Combine paired temporal site statistics.
-
 testref_mobs_site_stats = dplyr::bind_rows(
-  testref_test_regular_site_stats,
-  testref_ref_regular_site_stats
-) %>%
-  dplyr::relocate(
-    run,
-    code,
-    dplyr::any_of(
-      c(
-        'site',
-        'station',
-        MOBS_GROUPING_VAR
-      )
-    ),
-    var
-  ) %>%
-  format_mobs_group_labels(
-    grouping_var = MOBS_GROUPING_VAR,
-    missing_label = 'All sites'
-  ) %>%
-  dplyr::arrange(
-    get_var_order_index(
+  testref_test_site_stats %>%
+    dplyr::mutate(run = test_label),
+  testref_ref_site_stats %>%
+    dplyr::mutate(run = ref_label)
+)
+
+if (nrow(testref_mobs_site_stats) > 0) {
+
+  testref_mobs_site_stats = testref_mobs_site_stats %>%
+    dplyr::left_join(
+      site_meta_for_stats,
+      by = 'code'
+    ) %>%
+    dplyr::relocate(
+      run,
+      code,
+      dplyr::any_of(
+        c('site', 'station', MOBS_GROUPING_VAR)
+      ),
+      var
+    ) %>%
+    format_mobs_group_labels(
+      grouping_var = MOBS_GROUPING_VAR,
+      missing_label = 'All sites'
+    ) %>%
+    dplyr::arrange(
+      get_var_order_index(
+        var,
+        EMEP_VAR_PARAMS_LIST
+      ),
       var,
-      EMEP_VAR_PARAMS_LIST
-    ),
-    var,
-    code,
-    run
-  )
+      code,
+      run
+    )
+}
 
 # Calculate paired regular site means.
 
@@ -11679,6 +12245,10 @@ testref_mobs_stats_table = dplyr::bind_rows(
 
 ```{r mobs_modstats_helper_flags}
 
+if (!exists('testref_mobs_stats_table', inherits = FALSE)) {
+  testref_mobs_stats_table = NULL
+}
+
 mobs_temporal_modstats_available = FALSE
 mobs_spatial_modstats_available = FALSE
 mobs_modstats_available = FALSE
@@ -11690,8 +12260,8 @@ testref_mobs_modstats_available = FALSE
 if (isTRUE(MOBS_EVALUATION_OUTPUTS)) {
 
   mobs_temporal_modstats_available =
-    !is.null(test_mobs_regular_site_stats) &&
-    nrow(test_mobs_regular_site_stats) > 0
+    !is.null(test_mobs_site_stats) &&
+    nrow(test_mobs_site_stats) > 0
   
   mobs_spatial_modstats_available =
     !is.null(test_mobs_stats_table) &&
@@ -11750,12 +12320,15 @@ modstats_intro_sentences = c(
   )
 )
 
-if (REPORT_STYLE == 'interactive') {
+if (
+  REPORT_STYLE == 'interactive' &&
+  mobs_temporal_modstats_available
+) {
 
   modstats_intro_sentences = c(
     modstats_intro_sentences,
     'Two complementary types of evaluation are shown.',
-    'Site-level temporal statistics are calculated separately for each monitoring site and variable using the paired modelled and observed time series.',
+    'Site-level statistics are calculated separately for each monitoring site and variable using the paired modelled and observed time series.',
     'Modelled-period mean spatial statistics are calculated after averaging each site over the modelled period, and therefore describe how well the model reproduces spatial differences across the monitoring network.',
     glue::glue(
       'For regular observations, only site-variable pairs with data capture >= {MOBS_THRESHOLD}% are included in the modelled-period mean spatial evaluation.'
@@ -11773,8 +12346,29 @@ if (REPORT_STYLE == 'interactive') {
     glue::glue(
       'For regular observations, only site-variable pairs with data capture >= {MOBS_THRESHOLD}% are included in the modelled-period mean spatial evaluation.'
     ),
-    'Where observations represent intervals, site means are calculated as duration-weighted means of the available modelled-observed pairs.',
-    'Site-level temporal statistics are also calculated separately for each monitoring site and variable using the paired modelled and observed time series, and are available in the accompanying CSV output.'
+    'Where observations represent intervals, site means are calculated as duration-weighted means of the available modelled-observed pairs.'
+  )
+}
+
+if (
+  REPORT_STYLE != 'interactive' &&
+  mobs_temporal_modstats_available
+) {
+
+  modstats_intro_sentences = c(
+    modstats_intro_sentences,
+    'Site-level statistics are also calculated separately for each monitoring site and variable using the paired modelled and observed time series, and are available in the accompanying CSV output.'
+  )
+}
+
+if (
+  mobs_spatial_modstats_available &&
+  !mobs_temporal_modstats_available
+) {
+
+  modstats_intro_sentences = c(
+    modstats_intro_sentences,
+    'For time-averaged model output, spatial evaluation is performed using modelled and observed means over the same period.'
   )
 }
 
@@ -11827,7 +12421,7 @@ if (REPORT_STYLE == 'interactive') {
     sep = ''
   )
 
-  cat('#### Temporal statistics {.unlisted}\n\n')
+  cat('#### Site-level statistics {.unlisted}\n\n')
 
   temporal_modstats_sentences = c(
     'The table below shows temporal model evaluation statistics by monitoring site and variable.',
@@ -11854,7 +12448,7 @@ if (REPORT_STYLE == 'interactive') {
 
 ```{r print_mobs_temporal_modstats, eval=mobs_temporal_modstats_available && REPORT_STYLE == 'interactive' && PRINT_MODSTATS_TABLES, results='asis'}
 make_modstats_dt(
-  test_mobs_regular_site_stats,
+  test_mobs_site_stats,
   var_params_list = EMEP_VAR_PARAMS_LIST,
   var_param_names = mobs_var_params,
   var_fill = MOBS_MODSTATS_VAR_FILL,
@@ -11868,6 +12462,27 @@ make_modstats_dt(
 ```{r mobs_spatial_modstats_user_text, eval=mobs_spatial_modstats_available && PRINT_MODSTATS_TABLES, results='asis'}
 if (REPORT_STYLE == 'interactive') {
 
+  if (!mobs_temporal_modstats_available) {
+
+    test_run_label = if (
+      stringr::str_detect(
+        test_label,
+        stringr::regex('\\brun$', ignore_case = TRUE)
+      )
+    ) {
+      test_label
+    } else {
+      paste(test_label, 'run')
+    }
+
+    cat(
+      '### ',
+      test_run_label,
+      ' {.tabset}\n\n',
+      sep = ''
+    )
+  }
+
   cat('#### Spatial statistics {.unlisted}\n\n')
 
 } else {
@@ -11879,7 +12494,7 @@ spatial_modstats_sentences = c(
   'The table below summarises model evaluation statistics calculated from modelled-period mean values across monitoring sites.',
   'Each site first contributes one modelled-period mean observed value and one modelled-period mean modelled value for each variable.',
   glue::glue(
-    'For regular observations, only site-variable pairs with data capture >= {MOBS_THRESHOLD}% are included.'
+    'Site-variable pairs derived from regular observations are included only when observational data capture is at least {MOBS_THRESHOLD}%.'
   ),
   'For interval observations, site means are calculated as duration-weighted means of the available modelled-observed pairs.'
 )
@@ -11946,11 +12561,11 @@ if (REPORT_STYLE == 'interactive') {
     sep = ''
   )
 
-  cat('#### Temporal statistics {.unlisted}\n\n')
+  cat('#### Site-level statistics {.unlisted}\n\n')
 
   testref_temporal_modstats_sentences = c(
     paste0(
-      'The table below compares site-level temporal model evaluation statistics ',
+      'The table below compares site-level model evaluation statistics ',
       'for the ',
       test_label,
       ' and ',
@@ -11959,20 +12574,21 @@ if (REPORT_STYLE == 'interactive') {
     ),
     paste0(
       'Statistics are calculated separately for each monitoring site and variable ',
-      'using regular observations from the common ',
+      'using modelled and observed data from the common ',
       test_label,
       '/',
       ref_label,
       ' period.'
     ),
     paste0(
-      'Only modelled-observed records available for both runs are included, ',
+      'Only modelled-observed pairs available for both runs are included, ',
       'ensuring that the ',
       test_label,
       ' and ',
       ref_label,
-      ' statistics are calculated from the same observations and timestamps.'
+      ' statistics are based on equivalent observations and averaging periods.'
     ),
+    'Where only one modelled-observed pair is available, only mean bias (MB) and normalised mean bias (NMB) are reported.',
     paste0(
       'Rows are stacked by site and variable so that the ',
       test_label,
@@ -12000,7 +12616,7 @@ make_modstats_dt(
   var_params_list = EMEP_VAR_PARAMS_LIST,
   var_param_names = mobs_var_params,
   var_fill = MOBS_MODSTATS_VAR_FILL,
-  caption = 'Site-level temporal model evaluation statistics for test and reference runs.',
+  caption = 'Site-level model evaluation statistics for test and reference runs.',
   include_run = TRUE,
   grouping_var = MOBS_GROUPING_VAR,
   grouping_var_label = MOBS_GROUPING_VAR_LABEL
@@ -12009,6 +12625,18 @@ make_modstats_dt(
 
 ```{r mobs_testref_spatial_modstats_user_text, eval=testref_mobs_spatial_modstats_available && PRINT_MODSTATS_TABLES, results = 'asis'}
 if (REPORT_STYLE == 'interactive') {
+
+  if (!testref_mobs_temporal_modstats_available) {
+
+    cat(
+      '### ',
+      test_label,
+      '/',
+      ref_label,
+      ' comparison {.tabset}\n\n',
+      sep = ''
+    )
+  }
 
   cat('#### Spatial statistics {.unlisted}\n\n')
 
@@ -12048,8 +12676,9 @@ testref_spatial_modstats_sentences = c(
     ' statistics are based on the same monitoring sites, variables and ',
     'observation periods.'
   ),
-  'For regular observations, the site means are calculated from the matched modelled-observed records.',
-  'For interval observations, site means are calculated as duration-weighted means of the matched modelled-observed intervals.'
+  'For regular observations, site means are calculated from paired modelled-observed records.',
+  'For interval observations, site means are calculated using the durations of the available intervals.',
+  'Where model outputs have different temporal resolutions, the comparison uses values aggregated over equivalent periods.'
 )
 
 if (!is.null(MOBS_GROUPING_VAR)) {
@@ -12323,11 +12952,12 @@ scatter_text = paste0(
   'For the ',
   test_label,
   ' run, the observed modelled-period mean is shown on the x-axis and ',
-  'the corresponding modelled value on the y-axis. For regular ',
-  'observations, only site-variable pairs with data capture >= ',
+  'the corresponding modelled value on the y-axis. Site-variable pairs ',
+  'derived from regular observations are included only when observational ',
+  'data capture is at least ',
   MOBS_THRESHOLD,
-  '% are included. For interval observations, site means are calculated ',
-  'as duration-weighted means of the available modelled-observed pairs.'
+  '%. For interval observations, site means are calculated as ',
+  'duration-weighted means of the available modelled-observed pairs.'
 )
 
 if (!is.null(MOBS_GROUPING_VAR)) {
@@ -12447,25 +13077,34 @@ purrr::iwalk(
 )
 ```
 
-```{r mobs_testref_scatter, eval=PLOT_MOBS_SCATTER_PLOTS && !is.null(REF_MOBS_DIR) && testref_period_overlap}
+```{r mobs_testref_scatter, eval=PLOT_MOBS_SCATTER_PLOTS && testref_mobs_spatial_modstats_available}
 
 # Join the Test and Reference modelled-period site means.
 testref_scatter_base = testref_test_site_means %>%
-  dplyr::rename(
-    test_mod = mod,
-    obs_test = obs
+  dplyr::select(
+    code,
+    var,
+    obs_test = obs,
+    test_mod = mod
   ) %>%
   dplyr::inner_join(
     testref_ref_site_means %>%
-      dplyr::rename(
-        ref_mod = mod,
-        obs_ref = obs
+      dplyr::select(
+        code,
+        var,
+        obs_ref = obs,
+        ref_mod = mod
       ),
-    by = c(
-      'code',
-      'var'
-    )
+    by = c('code', 'var')
   )
+
+if (nrow(testref_scatter_base) == 0) {
+  stop(
+    "No common Test–Reference site-variable pairs are available ",
+    "for MOBS scatter plots.",
+    call. = FALSE
+  )
+}
 
 # The Test and Reference calculations should be based on exactly the
 # same observations.
@@ -12556,7 +13195,7 @@ testref_scatter_plots_interactive =
 
 ```
 
-```{r testref_scatter_plots_user_text, results='asis', eval=PLOT_MOBS_SCATTER_PLOTS && !is.null(REF_MOBS_DIR) && testref_period_overlap}
+```{r testref_scatter_plots_user_text, results='asis', eval=PLOT_MOBS_SCATTER_PLOTS && testref_mobs_spatial_modstats_available}
 # The {.tabset} attribute is required for the pollutant tabs
 # in the interactive report.
 if (REPORT_STYLE == 'interactive') {
@@ -12605,7 +13244,7 @@ cat(
 )
 ```
 
-```{r mobs_testref_scatter_render, results='asis', eval=PLOT_MOBS_SCATTER_PLOTS && !is.null(REF_MOBS_DIR) && testref_period_overlap}
+```{r mobs_testref_scatter_render, results='asis', eval=PLOT_MOBS_SCATTER_PLOTS && testref_mobs_spatial_modstats_available}
 purrr::iwalk(
   testref_scatter_plots_interactive,
   function(p, var_nm) {
@@ -12721,7 +13360,7 @@ rm(
 
 ```{r prepare-mobs-stats-map-data, eval = PLOT_MOBS_MODSTAT_MAPS && isTRUE(mobs_temporal_modstats_available), include = FALSE}
 
-test_mobs_site_stats2 = test_mobs_regular_site_stats %>%
+test_mobs_site_stats2 = test_mobs_site_stats %>%
   dplyr::ungroup() %>%
   dplyr::left_join(
     sites_meta %>%
@@ -12737,7 +13376,7 @@ test_mobs_site_stats2 = test_mobs_regular_site_stats %>%
               'longitude',
               'call'
             ),
-            names(test_mobs_regular_site_stats)
+            names(test_mobs_site_stats)
           )
         )
       ),
@@ -12990,7 +13629,7 @@ if (REPORT_STYLE == 'interactive') {
 }
 ```
 
-```{r mobs_stats_map_user_text, eval = PLOT_MOBS_MODSTAT_MAPS, results = 'asis'}
+```{r mobs_stats_map_user_text, eval = PLOT_MOBS_MODSTAT_MAPS && mobs_temporal_modstats_available, results = 'asis'}
 if (length(vars_avail) > 0 && length(stats_avail) > 0) {
 
   cat('\n## Model evaluation statistic maps\n\n')
@@ -13029,10 +13668,16 @@ if (length(vars_avail) > 0 && length(stats_avail) > 0) {
 
   mobs_map_intro = c(
     mobs_map_intro,
-    'Marker colours indicate the value of the corresponding statistic.',
-    'Clicking on a site opens a popup showing the calculated model evaluation statistic for that site and pollutant.'
+    'Marker colours indicate the value of the corresponding statistic.'
   )
-
+  
+  if (REPORT_STYLE == 'interactive') {
+    mobs_map_intro = c(
+      mobs_map_intro,
+      'Clicking on a site opens a popup showing the calculated model evaluation statistic for that site and pollutant.'
+    )
+  }
+  
   cat(
     '<p>',
     stringr::str_c(
@@ -13045,7 +13690,7 @@ if (length(vars_avail) > 0 && length(stats_avail) > 0) {
 }
 ```
 
-```{r mobs_stats_maps, eval = PLOT_MOBS_MODSTAT_MAPS, fig.width = 8.4, results = 'asis'}
+```{r mobs_stats_maps, eval = PLOT_MOBS_MODSTAT_MAPS && mobs_temporal_modstats_available, fig.width = 8.4, results = 'asis'}
 if (
   length(vars_avail) > 0 &&
   length(stats_avail) > 0

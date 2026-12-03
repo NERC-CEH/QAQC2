@@ -51,7 +51,7 @@ add_map_notice = function(p, text, bbox, where = c("centre","top","bottom"),
     x = xm, y = ym,
     label = text,
     size = size,      # text size in mm/pts depending on theme
-    label.size = 0.25,
+    linewidth = 0.25,
     label.padding = grid::unit(6, "pt"),
     label.r = grid::unit(3, "pt"),
     fill = fill, colour = colour
@@ -815,6 +815,7 @@ build_emep_diff_list = function(
     domain_setup,
     emep_var,
     test_crs,
+    ref_var = NULL,
     ref_crs = NULL,
     test_file_tag = 'fullrun',
     ref_file_tag = 'fullrun',
@@ -826,7 +827,8 @@ build_emep_diff_list = function(
     ref_summary_fun = 'mean',
     diff_direction = 'test_minus_ref',
     convert_O3_to_ug = FALSE,
-    domain_masks = NULL
+    domain_masks = NULL,
+    calculate_diff = TRUE
 ) {
   
   diff_list = purrr::pmap(
@@ -862,6 +864,7 @@ build_emep_diff_list = function(
         emep_var = emep_var,
         test_fname = test_fname,
         ref_fname = ref_fname,
+        ref_var = ref_var,
         test_crs = test_crs,
         ref_crs = ref_crs,
         time_index_test = time_index_test,
@@ -873,7 +876,8 @@ build_emep_diff_list = function(
         diff_direction = diff_direction,
         convert_O3_to_ug = convert_O3_to_ug,
         test_summary_fun = test_summary_fun,
-        ref_summary_fun = ref_summary_fun
+        ref_summary_fun = ref_summary_fun,
+        calculate_diff = calculate_diff
       )
     }
   )
@@ -896,8 +900,9 @@ calculate_cumsum = function(x) {
 calculate_emep_diff_pair = function(
     emep_var,
     test_fname,
-    ref_fname = NULL,
     test_crs,
+    ref_var = NULL,
+    ref_fname = NULL,
     ref_crs = NULL,
     time_index_test = NULL,
     time_index_ref = NULL,
@@ -911,7 +916,8 @@ calculate_emep_diff_pair = function(
       'test_minus_ref',
       'ref_minus_test'
     ),
-    convert_O3_to_ug = FALSE
+    convert_O3_to_ug = FALSE,
+    calculate_diff = TRUE
 ) {
   
   # Identify the two spatial dimensions.
@@ -1163,14 +1169,28 @@ calculate_emep_diff_pair = function(
       return(NULL)
     }
     
-    x = read_emep(
-      emep_fname = f,
-      emep_var = var_name,
-      emep_crs = crs,
-      proxy = FALSE,
-      time_index = t_idx,
-      z_index = z_idx
-    )
+    output_format = detect_emep_output_format(f)
+    
+    x = if (output_format == 'uemep') {
+      
+      read_uemep(
+        uemep_fname = f,
+        uemep_var = var_name,
+        proxy = FALSE,
+        time_index = t_idx
+      )
+      
+    } else {
+      
+      read_emep(
+        emep_fname = f,
+        emep_var = var_name,
+        emep_crs = crs,
+        proxy = FALSE,
+        time_index = t_idx,
+        z_index = z_idx
+      )
+    }
     
     if (is.null(x)) {
       return(NULL)
@@ -1261,9 +1281,16 @@ calculate_emep_diff_pair = function(
     comparison_type = 'testref'
     
     emep_var_test = emep_var
-    emep_var_ref = emep_var
+    emep_var_ref = ref_var %||% emep_var
     
   } else if (length(emep_var) == 2) {
+    
+    if (!is.null(ref_var)) {
+      stop(
+        "ref_var cannot be supplied for a within-run ratio.",
+        call. = FALSE
+      )
+    }
     
     comparison_type = 'ratio'
     
@@ -1273,10 +1300,8 @@ calculate_emep_diff_pair = function(
   } else {
     
     stop(
-      paste0(
-        "emep_var must contain one variable for a Test/Reference ",
-        "comparison or two variables for a within-run ratio."
-      ),
+      "emep_var must contain one variable for a Test/Reference ",
+      "comparison or two variables for a within-run ratio.",
       call. = FALSE
     )
   }
@@ -1366,7 +1391,8 @@ calculate_emep_diff_pair = function(
       test_s = test_s,
       ref_s = ref_s,
       run_labels = run_labels,
-      diff_direction = diff_direction
+      diff_direction = diff_direction,
+      calculate_diff = calculate_diff
     )
   }
   
@@ -1414,9 +1440,12 @@ calculate_modstats = function(dframe,
     c('r_pearson', 'r_spearman')
   )
   
-  standard_stats = setdiff(
-    modstats,
-    c('r_pearson', 'r_spearman', 'r')
+  standard_stats = union(
+    'n',
+    setdiff(
+      modstats,
+      c('r_pearson', 'r_spearman', 'r')
+    )
   )
   
   # openair::modStats() uses `r`; keep support for old configs where
@@ -1543,10 +1572,40 @@ calculate_modstats = function(dframe,
     join_modstats
   )
   
+  # Retain requested correlation columns even when they
+  # cannot be calculated for any group.
+  
+  for (stat in intersect(
+    c('r_pearson', 'r_spearman'),
+    cor_stats
+  )) {
+    
+    if (!stat %in% names(mobs_stats)) {
+      mobs_stats[[stat]] = NA_real_
+    }
+  }
+  
   if ('NMB' %in% names(mobs_stats)) {
     mobs_stats = mobs_stats %>%
       dplyr::mutate(NMB = 100 * NMB)
   }
+  
+  # For groups with only one model-observation pair, retain
+  # the bias statistics but suppress other evaluation statistics.
+  
+  mobs_stats = mobs_stats %>%
+    dplyr::mutate(
+      dplyr::across(
+        dplyr::any_of(
+          c('RMSE', 'FAC2', 'r_pearson', 'r_spearman')
+        ),
+        ~ dplyr::if_else(
+          n <= 1,
+          NA_real_,
+          as.numeric(.x)
+        )
+      )
+    )
   
   if (isTRUE(pretty_format)) {
     mobs_stats = mobs_stats %>%
@@ -1576,7 +1635,8 @@ calculate_summary_diff = function(
     diff_direction = c(
       'test_minus_ref',
       'ref_minus_test'
-    )
+    ),
+    calculate_diff = TRUE
 ) {
   
   diff_direction = match.arg(
@@ -1608,11 +1668,27 @@ calculate_summary_diff = function(
     return(out)
   }
   
+  # Retain the native grids when differences are not requested.
+  
+  if (!calculate_diff) {
+    
+    names(test_s) = run_labels[[1]]
+    names(ref_s) = run_labels[[2]]
+    
+    out = list()
+    out[[run_labels[[1]]]] = test_s
+    out[[run_labels[[2]]]] = ref_s
+    
+    return(out)
+  }
+  
+  # Align Reference to Test when calculating differences.
+  
   ref_s = align_summary_grid(
     x = ref_s,
     reference = test_s
   )
-
+  
   names(test_s) = run_labels[[1]]
   names(ref_s) = run_labels[[2]]
   
@@ -1982,7 +2058,9 @@ collate_emep_mobs = function(
     obs_file,
     obs_var,
     emep_var,
-    acceptable_model_coverage = list(mean = 90, sum = 100)
+    acceptable_model_coverage = list(mean = 90, sum = 100),
+    model_time_range = NULL,
+    obs_coverage_threshold = 90
 ) {
 
   # Normalise the EMEP variable specification.
@@ -2117,6 +2195,20 @@ collate_emep_mobs = function(
       )
     )
     
+    if (model_is_averaged) {
+      
+      return(
+        tibble::tibble(
+          start_date = model_time_range$first_time,
+          end_date = model_time_range$last_time,
+          code = site_code,
+          obs = NA_real_,
+          mod = mod_data$mod[[1]],
+          var = obs_var
+        )
+      )
+    }
+    
     return(
       mod_data %>%
         dplyr::mutate(
@@ -2125,6 +2217,42 @@ collate_emep_mobs = function(
           obs = NA_real_,
           .before = mod
         )
+    )
+  }
+  
+  # Identify time-averaged uEMEP output.
+  
+  model_is_averaged =
+    identical(detect_emep_output_format(nc_pth), 'uemep') &&
+    nrow(mod_data) == 1
+  
+  if (model_is_averaged) {
+    
+    if (
+      is.null(model_time_range) ||
+      is.null(model_time_range$first_time) ||
+      is.null(model_time_range$last_time)
+    ) {
+      stop(
+        "model_time_range with first_time and last_time is required ",
+        "for time-averaged uEMEP output.",
+        call. = FALSE
+      )
+    }
+    
+    if (
+      model_time_range$last_time <= model_time_range$first_time
+    ) {
+      stop(
+        "model_time_range must have last_time after first_time.",
+        call. = FALSE
+      )
+    }
+    
+    checkmate::assert_number(
+      obs_coverage_threshold,
+      lower = 0,
+      upper = 100
     )
   }
   
@@ -2181,6 +2309,149 @@ collate_emep_mobs = function(
     )
   }
   
+  # TIME-AVERAGED uEMEP COLLATION
+  
+  if (model_is_averaged) {
+    
+    # Only regular hourly and daily concentration observations
+    # are currently supported.
+    
+    aggregation_method = if (
+      stringr::str_detect(obs_var, '_(d|w)?dep$')
+    ) {
+      'sum'
+    } else {
+      'mean'
+    }
+    
+    if (aggregation_method == 'sum') {
+      stop(
+        "Collation of time-averaged uEMEP output against ",
+        "deposition observations is not yet supported.",
+        call. = FALSE
+      )
+    }
+    
+    if (has_start) {
+      stop(
+        "Collation of time-averaged uEMEP output against ",
+        "observation intervals is not yet supported.",
+        call. = FALSE
+      )
+    }
+    
+    if (!obs_resolution %in% c('hour', 'day')) {
+      stop(
+        "Time-averaged uEMEP collation currently supports only ",
+        "regular hourly or daily observations. Resolution: ",
+        obs_resolution,
+        call. = FALSE
+      )
+    }
+    
+    # TODO: Support monthly and native-interval observations.
+    # TODO: Support summed variables, including deposition.
+    
+    start_time = model_time_range$first_time
+    end_time = model_time_range$last_time
+    
+    # Require the averaging period to contain complete
+    # observation time steps.
+    
+    if (
+      start_time != lubridate::floor_date(
+        start_time,
+        unit = obs_resolution
+      ) ||
+      end_time != lubridate::floor_date(
+        end_time,
+        unit = obs_resolution
+      )
+    ) {
+      stop(
+        "The modelled period must align with the observation ",
+        "time resolution (",
+        obs_resolution,
+        ").",
+        call. = FALSE
+      )
+    }
+    
+    # Calculate the expected number of observations over
+    # the complete modelled period.
+    
+    expected_obs = as.numeric(
+      difftime(
+        end_time,
+        start_time,
+        units = 'hours'
+      )
+    )
+    
+    if (obs_resolution == 'day') {
+      expected_obs = expected_obs / 24
+    }
+    
+    # Select observations within [start_time, end_time).
+    
+    obs_period = obs_data %>%
+      dplyr::select(
+        date,
+        dplyr::all_of(obs_var)
+      ) %>%
+      dplyr::rename(
+        obs = dplyr::all_of(obs_var)
+      ) %>%
+      dplyr::filter(
+        date >= start_time,
+        date < end_time
+      )
+    
+    # Avoid counting duplicate timestamps as additional coverage.
+    
+    if (anyDuplicated(obs_period$date)) {
+      stop(
+        "Duplicate observation timestamps found for ",
+        obs_var,
+        " at site ",
+        site_code,
+        ".",
+        call. = FALSE
+      )
+    }
+    
+    # Calculate observational coverage against the full
+    # modelled period, including missing timestamps.
+    
+    valid_obs = obs_period %>%
+      dplyr::filter(
+        is.finite(obs)
+      )
+    
+    obs_coverage = 100 *
+      nrow(valid_obs) /
+      expected_obs
+    
+    obs_mean = if (
+      obs_coverage >= obs_coverage_threshold &&
+      nrow(valid_obs) > 0
+    ) {
+      mean(valid_obs$obs)
+    } else {
+      NA_real_
+    }
+    
+    return(
+      tibble::tibble(
+        start_date = start_time,
+        end_date = end_time,
+        code = site_code,
+        obs = obs_mean,
+        mod = mod_data$mod[[1]],
+        var = obs_var
+      )
+    )
+  }
   
   # Convert monthly observations to explicit observation intervals.
   
@@ -2589,6 +2860,24 @@ decimal_counter <- function(x) {
   # Return
   x
   
+}
+
+detect_emep_output_format = function(fname) {
+  
+  if (is.null(fname) || is.na(fname)) {
+    return(NULL)
+  }
+  
+  if (
+    stringr::str_starts(
+      fs::path_file(fname),
+      'uEMEP_'
+    )
+  ) {
+    return('uemep')
+  }
+  
+  'emep'
 }
 
 download_auto_site_year = function(
@@ -5586,24 +5875,48 @@ get_emep_emissions_year = function(emep_fname) {
     as.integer()
 }
 
-get_emep_floordate = function(emep_fname) {
-  # outputs emep_fname time dimension to the start of its aggreggating period
-  # except for fullrun (where it's not clear what the aggreggated period is) 
+get_emep_floordate = function(
+    emep_fname,
+    allow_custom_tag = FALSE
+) {
   
-  emep_fname_t_res = fs::path_ext_remove(emep_fname) %>% 
-    stringr::str_extract('_[^_]+$') %>% 
+  # Return NetCDF timestamps floored to the start of their
+  # aggregation period for standard EMEP output.
+  # uEMEP timestamps are retained in their native form.
+  
+  output_format = detect_emep_output_format(
+    emep_fname
+  )
+  
+  nc_date = get_nc_time(
+    emep_fname
+  )
+  
+  if (output_format == 'uemep') {
+    
+    return(
+      tibble::tibble(
+        date = nc_date
+      )
+    )
+  }
+  
+  emep_fname_t_res = fs::path_ext_remove(emep_fname) %>%
+    stringr::str_extract('_[^_]+$') %>%
     stringr::str_sub(2)
   
-  if (!emep_fname_t_res %in% c('fullrun', 'month', 'day', 'hour')) {
+  if (
+    !emep_fname_t_res %in% c('fullrun', 'month', 'day', 'hour') &&
+    !allow_custom_tag
+  ) {
     stop(
       "Could not infer EMEP temporal resolution from file name: ",
       emep_fname
     )
   }
   
-  nc_date = get_nc_time(emep_fname)
-  
-  if (emep_fname_t_res != 'fullrun') {
+  if (emep_fname_t_res %in% c('month', 'day', 'hour')) {
+    
     nc_date = nc_date %>%
       lubridate::floor_date(
         unit = emep_fname_t_res
@@ -5711,11 +6024,13 @@ get_emep_indexes = function(longitude, latitude, emep_pth) {
 get_emep_time_range = function(
     emep_fname,
     fmt = '%Y-%m-%d %H:%M',
-    tz = 'UTC'
+    tz = 'UTC',
+    allow_averaged_timestamp = FALSE
 ) {
   
   nc_date = get_emep_floordate(
-    emep_fname
+    emep_fname,
+    allow_custom_tag = allow_averaged_timestamp
   )
   
   if (
@@ -5725,6 +6040,10 @@ get_emep_time_range = function(
   ) {
     return(NULL)
   }
+  
+  output_format = detect_emep_output_format(
+    emep_fname
+  )
   
   first_time = min(
     nc_date$date,
@@ -5736,25 +6055,82 @@ get_emep_time_range = function(
     na.rm = TRUE
   )
   
-  resolution = stringr::str_extract(
-    fs::path_file(emep_fname),
-    '(hour|day|month|fullrun)(?=\\.nc$)'
-  )
-  
-  last_time = dplyr::case_when(
-    resolution == 'hour' ~
-      last_timestamp + lubridate::hours(1),
+  if (output_format == 'uemep') {
     
-    resolution == 'day' ~
-      last_timestamp + lubridate::days(1),
+    # uEMEP outputs are either hourly or time-averaged.
     
-    resolution == 'month' ~
-      last_timestamp %m+%
-      lubridate::period(months = 1),
+    timestamps = sort(
+      unique(nc_date$date)
+    )
     
-    TRUE ~
-      last_timestamp
-  )
+    if (anyNA(timestamps)) {
+      stop(
+        "uEMEP output contains missing timestamps.",
+        call. = FALSE
+      )
+    }
+    
+    if (length(timestamps) == 1) {
+      
+      # A single timestamp represents an averaged output.
+      # Its actual averaging period cannot be inferred.
+      
+      if (!allow_averaged_timestamp) {
+        stop(
+          "Cannot determine the modelled period from averaged ",
+          "uEMEP output. Specify the corresponding START_DATE ",
+          "and END_DATE user inputs.",
+          call. = FALSE
+        )
+      }
+      
+      last_time = last_timestamp
+      
+    } else {
+      
+      # Multiple timestamps must represent consecutive hours.
+      
+      time_diffs = as.numeric(
+        diff(timestamps),
+        units = 'hours'
+      )
+      
+      if (!all(dplyr::near(time_diffs, 1))) {
+        stop(
+          "uEMEP output contains multiple timestamps that are ",
+          "not spaced at hourly intervals.",
+          call. = FALSE
+        )
+      }
+      
+      last_time = last_timestamp +
+        lubridate::hours(1)
+    }
+    
+  } else {
+    
+    # Retain existing EMEP temporal-resolution handling.
+    
+    resolution = stringr::str_extract(
+      fs::path_file(emep_fname),
+      '(hour|day|month|fullrun)(?=\\.nc$)'
+    )
+    
+    last_time = dplyr::case_when(
+      resolution == 'hour' ~
+        last_timestamp + lubridate::hours(1),
+      
+      resolution == 'day' ~
+        last_timestamp + lubridate::days(1),
+      
+      resolution == 'month' ~
+        last_timestamp %m+%
+        lubridate::period(months = 1),
+      
+      TRUE ~
+        last_timestamp
+    )
+  }
   
   list(
     first_time = first_time,
@@ -16156,6 +16532,25 @@ plot_summary_maps = function(
     has_ref = TRUE
   }
   
+  # Determine which comparison panels are available.
+  
+  has_abs_diff =
+    comparison_type == 'testref' &&
+    has_ref &&
+    length(p3_list) > 0
+  
+  plot_reldiff = vp(
+    var_comparison_params,
+    c('maps', 'plot_reldiff'),
+    default = TRUE
+  )
+  
+  has_rel_diff =
+    comparison_type == 'testref' &&
+    has_ref &&
+    length(p4_list) > 0 &&
+    !identical(plot_reldiff, FALSE)
+  
   # first supplied Test domain determines plot extent
   
   domain_base = p1_list[[1]]
@@ -16163,6 +16558,22 @@ plot_summary_maps = function(
   domain_bbox = sf::st_bbox(
     domain_base
   )
+  
+  # Transform the Test extent into the Reference CRS.
+  
+  ref_bbox = if (has_ref) {
+    
+    sf::st_bbox(
+      sf::st_transform(
+        sf::st_as_sfc(domain_bbox),
+        sf::st_crs(p2_list[[1]])
+      )
+    )
+    
+  } else {
+    
+    NULL
+  }
   
   # spatial overlays
   
@@ -16181,6 +16592,32 @@ plot_summary_maps = function(
     )
   }
   
+  # Prepare geographical overlays independently for Test and Reference.
+  
+  map_geo_params_list_ref = if (has_ref) {
+    
+    purrr::map(
+      map_geo_params_list,
+      function(geo_params) {
+        
+        if (is.null(geo_params[['data']])) {
+          return(geo_params)
+        }
+        
+        geo_params[['data']] = prepare_map_geo(
+          geo = geo_params[['data']],
+          domain_base = p2_list[[1]]
+        )
+        
+        geo_params
+      }
+    )
+    
+  } else {
+    
+    NULL
+  }
+  
   map_geo_params_list = purrr::map(
     map_geo_params_list,
     function(geo_params) {
@@ -16189,11 +16626,10 @@ plot_summary_maps = function(
         return(geo_params)
       }
       
-      geo_params[['data']] =
-        prepare_map_geo(
-          geo = geo_params[['data']],
-          domain_base = domain_base
-        )
+      geo_params[['data']] = prepare_map_geo(
+        geo = geo_params[['data']],
+        domain_base = domain_base
+      )
       
       geo_params
     }
@@ -16258,13 +16694,17 @@ plot_summary_maps = function(
       )
     }
     
-    abs_diff_range = get_stars_range(
-      p3_list
-    )
+    abs_diff_range = if (length(p3_list) > 0) {
+      get_stars_range(p3_list)
+    } else {
+      c(min = NA_real_, max = NA_real_)
+    }
     
-    rel_diff_range = get_stars_range(
-      p4_list
-    )
+    rel_diff_range = if (length(p4_list) > 0) {
+      get_stars_range(p4_list)
+    } else {
+      c(min = NA_real_, max = NA_real_)
+    }
     
     test_min_data =
       test_range['min']
@@ -16753,7 +17193,7 @@ plot_summary_maps = function(
     
     p2 = add_sf_overlays(
       p2,
-      map_geo_params_list,
+      map_geo_params_list_ref,
       rasterise = rasterise_map_layers,
       raster_dpi = raster_dpi
     )
@@ -16781,13 +17221,13 @@ plot_summary_maps = function(
         fill = fill_labs[[2]]
       ) +
       ggplot2::coord_sf(
-        xlim = domain_bbox[
+        xlim = ref_bbox[
           c(
             'xmin',
             'xmax'
           )
         ],
-        ylim = domain_bbox[
+        ylim = ref_bbox[
           c(
             'ymin',
             'ymax'
@@ -16820,7 +17260,7 @@ plot_summary_maps = function(
   
   # Absolute difference
   
-  if (!has_ref) {
+  if (!has_abs_diff) {
     
     p3 = NULL
     
@@ -17182,7 +17622,7 @@ plot_summary_maps = function(
   
   if (
     comparison_type == 'testref' &&
-    !has_ref
+    !has_rel_diff
   ) {
     
     p4 = NULL
@@ -17628,41 +18068,30 @@ plot_summary_maps = function(
     }
   }
   
-  # output
-  
-  if (is.null(p2)) {
-    
-    return(
-      list(
-        plots = list(
-          p1
-        ),
-        top_title = top_title
-      )
-    )
-  }
+  # Output.
   
   if (comparison_type == 'ratio') {
     
-    return(
+    plots = list(
+      p1,
+      p2,
+      p4
+    )
+    
+  } else {
+    
+    plots = purrr::compact(
       list(
-        plots = list(
-          p1,
-          p2,
-          p4
-        ),
-        top_title = top_title
+        p1,
+        p2,
+        p3,
+        p4
       )
     )
   }
   
   list(
-    plots = list(
-      p1,
-      p2,
-      p3,
-      p4
-    ),
+    plots = plots,
     top_title = top_title
   )
 }
@@ -19352,6 +19781,17 @@ plot_summary_maps_leaflet = function(
       "No data were found for the first map variable."
     )
   }
+  
+  # Exclude map types for which no data are available.
+  
+  available_map_types = names(map_lists)[
+    purrr::map_lgl(map_lists, ~ length(.x) > 0)
+  ]
+  
+  map_types = intersect(
+    map_types,
+    available_map_types
+  )
   
   
   # Use the first Test/numerator domain
@@ -22216,6 +22656,59 @@ read_processed_obs = function(obs_file) {
   obs
 }
 
+read_uemep = function(
+    uemep_fname,
+    uemep_var,
+    proxy = TRUE,
+    time_index = NULL
+) {
+  
+  # Read uEMEP NetCDF variable, retaining its native CRS
+  # and spatial and temporal dimensions.
+  
+  uemep_data = stars::read_stars(
+    uemep_fname,
+    sub = uemep_var,
+    proxy = proxy,
+    quiet = TRUE
+  )
+  
+  # Optionally subset the time dimension.
+  
+  if (!is.null(time_index)) {
+    
+    dim_names = names(
+      stars::st_dimensions(uemep_data)
+    )
+    
+    if (!'time' %in% dim_names) {
+      stop(
+        "Cannot select time steps: no time dimension found in uEMEP output.",
+        call. = FALSE
+      )
+    }
+    
+    idx = rep(
+      list(TRUE),
+      length(dim_names)
+    )
+    
+    idx[[match('time', dim_names)]] = time_index
+    
+    uemep_data = do.call(
+      '[',
+      c(
+        list(uemep_data),
+        list(names(uemep_data)),
+        idx,
+        list(drop = FALSE)
+      )
+    )
+  }
+  
+  uemep_data
+}
+
 read_wrf_summary_file = function(pth,
                                  crs) {
   
@@ -23196,7 +23689,8 @@ resolve_summary_map_vars = function(
     var_params_list,
     ref_file = NULL,
     input_name = 'SUMMARY_MAP_VARS',
-    available = NULL
+    available = NULL,
+    ref_var_map = NULL
 ) {
   
   if (is.null(selection)) {
@@ -23225,9 +23719,37 @@ resolve_summary_map_vars = function(
     test_file_vars
   }
   
+  # For cross-model comparisons, translate Reference variable
+  # names into the corresponding Test variable names.
+  
+  if (!is.null(ref_file) && !is.null(ref_var_map)) {
+    
+    if (
+      is.null(names(ref_var_map)) ||
+      anyNA(names(ref_var_map)) ||
+      any(names(ref_var_map) == '') ||
+      anyDuplicated(names(ref_var_map)) ||
+      anyNA(ref_var_map)
+    ) {
+      stop(
+        "ref_var_map must be a named character vector with ",
+        "unique Test variable names and non-missing Reference variables.",
+        call. = FALSE
+      )
+    }
+    
+    ref_available_test_names = names(ref_var_map)[
+      ref_var_map %in% ref_file_vars
+    ]
+    
+  } else {
+    
+    ref_available_test_names = ref_file_vars
+  }
+  
   available_file_vars = intersect(
     test_file_vars,
-    ref_file_vars
+    ref_available_test_names
   )
   
   param_vars = names(
@@ -23286,7 +23808,7 @@ resolve_summary_map_vars = function(
         )[[1]]
         
         length(ratio_vars) == 2 &&
-          all(ratio_vars %in% available_file_vars)
+          all(ratio_vars %in% test_file_vars)
       }
     )
   
@@ -23389,10 +23911,30 @@ resolve_summary_map_vars = function(
   missing_ref_file_vars = if (!is.null(ref_file)) {
     setdiff(
       requested_testref_vars,
-      ref_file_vars
+      ref_available_test_names
     )
   } else {
     character()
+  }
+  
+  missing_ref_links = if (
+    !is.null(ref_file) &&
+    !is.null(ref_var_map)
+  ) {
+    setdiff(
+      requested_testref_vars,
+      names(ref_var_map)
+    )
+  } else {
+    character()
+  }
+  
+  if (length(missing_ref_links) > 0) {
+    stop(
+      "The following Test variables have no Reference mapping:\n  ",
+      paste(missing_ref_links, collapse = '\n  '),
+      call. = FALSE
+    )
   }
   
   # Identify the components required for ratio maps.
@@ -23411,14 +23953,7 @@ resolve_summary_map_vars = function(
     test_file_vars
   )
   
-  missing_ref_ratio_vars = if (!is.null(ref_file)) {
-    setdiff(
-      requested_ratio_components,
-      ref_file_vars
-    )
-  } else {
-    character()
-  }
+  missing_ref_ratio_vars = character()
   
   # Check map parameters.
   
@@ -24024,6 +24559,10 @@ select_emep_file_from_dir = function(
   
   fail_value = fail_list[[match.arg(fail_out)]]
   
+  if (is.null(file_tag)) {
+    file_tag = 'fullrun'
+  }
+  
   if (is.null(EMEP_dir)) {
     return(fail_value)
   }
@@ -24035,7 +24574,7 @@ select_emep_file_from_dir = function(
     )
   }
   
-  # List standard EMEP NetCDF files only.
+  # List EMEP and uEMEP NetCDF files, excluding LF outputs.
   
   nc_files = fs::dir_ls(
     EMEP_dir,
@@ -24149,6 +24688,35 @@ select_emep_summary_vars = function(
     summary_vars,
     summariseable_vars
   )
+}
+
+select_required_emep_file = function(
+    emep_dir,
+    resolution
+) {
+  
+  file_tag = if (mobs_is_uemep) {
+    TEST_EMEP_FILE_TAG
+  } else {
+    resolution
+  }
+  
+  emep_file = select_emep_file_from_dir(
+    EMEP_dir = emep_dir,
+    file_tag = file_tag
+  )
+  
+  if (length(emep_file) == 0) {
+    stop(
+      "No model output file was found for MOBS collation ",
+      "with file tag '",
+      file_tag %||% 'fullrun',
+      "'.",
+      call. = FALSE
+    )
+  }
+  
+  emep_file
 }
 
 select_wrf_summary_file = function(summary_dir,
@@ -25630,7 +26198,8 @@ validate_emep_time_range_override = function(
 ) {
   
   file_time_range = get_emep_time_range(
-    emep_file
+    emep_file,
+    allow_averaged_timestamp = TRUE
   )
   
   file_time = file_time_range$first_time

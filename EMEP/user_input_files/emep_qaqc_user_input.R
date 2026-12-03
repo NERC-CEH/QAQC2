@@ -95,11 +95,18 @@ TEST_END_DATE = NULL
 REF_START_DATE = NULL 
 REF_END_DATE =  NULL
 
-
 # If NULL, infer from the emission filenames.
 TEST_EMISSION_YEAR = NULL
 REF_EMISSION_YEAR = NULL
 
+# uEMEP - EMEP variable link ----------------------------------------------
+
+UEMEP_EMEP_VAR_LINK = c(
+  no2_concentration = 'SURF_ug_NO2',
+  o3_concentration = 'SURF_ug_O3',
+  pm25_concentration = 'SURF_ug_PM25_rh50',
+  pm10_concentration = 'SURF_ug_PM10_rh50'
+)
 
 # Report style -------------------------------------------------------------
 
@@ -321,6 +328,11 @@ SUMMARY_MAP_REF_STAT = 'mean'
 SUMMARY_MAP_DOMAIN_CROP = NULL 
 SUMMARY_MAP_DOMAIN_MASK = NULL
 
+# Calculate and plot absolute and relative differences between
+# Test and Reference summary maps.
+# Set to FALSE for side-by-side comparisons on native grids.
+SUMMARY_MAP_PLOT_DIFF = TRUE
+
 DIFF_DIRECTION = 'test_minus_ref'
 
 # Default palettes for Test/Reference, absolute-difference and
@@ -360,11 +372,11 @@ SUMMARY_MAP_REPORT_DPI = 150
 #   outer = NULL,
 #   inner = list(
 #     countries = list(data = 'ne_countries', ne_scale = 'medium', 
-#                      color = 'black, fill = NA, linewidth = 0.1, alpha = 1),
+#                      color = 'black', fill = NA, linewidth = 0.1, alpha = 1),
 #     roads = list(pth = '/home/tomasliska/QAQC_ANCILLARY_FILES/UK_geo_data/Trunk_roads.gpkg',
-#                  data = NULL, color = 'black', linewidth = 0.1, alpha = 1))
+#                  data = NULL, color = 'black', linewidth = 0.1, alpha = 1)
+#     )
 #   )
-# )
 MAPPING_GEO_LIST = NULL
 
 # Colourbar width. NULL uses the plotting default. For example,
