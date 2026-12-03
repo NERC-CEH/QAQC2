@@ -761,7 +761,8 @@ arrange_comp_map_output = function(plot_obj) {
   ggpubr::ggarrange(
     plotlist = plot_obj$plots,
     ncol = n_cols,
-    nrow = n_rows
+    nrow = n_rows,
+  align = 'hv'
   )
 }
 
