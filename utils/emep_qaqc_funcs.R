@@ -1952,7 +1952,7 @@ categorise_emep_vars = function(emep_vars) {
   
   surf_vars = stringr::str_subset(
     emep_vars,
-    '^SURF'
+    '^SURF|_concentration$'
   )
   
   d3_vars = stringr::str_subset(
