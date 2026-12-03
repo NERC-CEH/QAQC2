@@ -7285,28 +7285,25 @@ summary_map_ref_stat_text = format_summary_stat_plural(
   SUMMARY_MAP_REF_STAT
 )
 
+summary_map_start_date = as.Date(test_time_range$first_time)
+# subtract a second as manually submitted TEST_END_DATE is exclusive
+summary_map_end_date = as.Date(test_time_range$last_time - 1)
+
 summary_map_period_text = if (
-  as.Date(test_time_range$first_time) ==
-  as.Date(test_time_range$last_time)
+  summary_map_start_date == summary_map_end_date
 ) {
-  
+
   format(
-    test_time_range$first_time,
+    summary_map_start_date,
     '%d %B %Y'
   )
-  
+
 } else {
-  
+
   paste(
-    format(
-      test_time_range$first_time,
-      '%d %B %Y'
-    ),
+    format(summary_map_start_date, '%d %B %Y'),
     'to',
-    format(
-      test_time_range$last_time,
-      '%d %B %Y'
-    )
+    format(summary_map_end_date, '%d %B %Y')
   )
 }
 
@@ -7403,28 +7400,29 @@ summary_map_vars_tbl2
 
 cat('\n\n')
 
-if (ref_submitted) {
-  
+if (ref_submitted && SUMMARY_MAP_PLOT_DIFF) {
+
   cat(
     stringr::str_glue(
-      'Where the same variable is available in the {ref_label} run, ',
-      'the maps also show the absolute and relative differences between ',
-      'the {test_label} and {ref_label} runs.'
+      'Where a corresponding variable is available in the {ref_label} run, ',
+      'the maps also show absolute differences between the ',
+      '{test_label} and {ref_label} runs, and relative differences ',
+      'where enabled for individual variables.'
     )
   )
-  
+
   cat('\n\n')
 }
 
 if (make_interactive_summary_maps) {
-  
+
   cat(
     paste(
-      'Interactive maps are projected from the original EMEP output coordinate system',
+      'Interactive maps are projected from the original model output coordinate system',
       'to EPSG:3857 using nearest-neighbour resampling.'
     )
   )
-  
+
   cat('\n\n')
 }
 
