@@ -6590,8 +6590,9 @@ get_nc_time = function(emep_fname, tz = 'UTC') {
     '^[A-Za-z]+\\s+since\\s+'
   )
   
-  origin = lubridate::ymd_hms(
+  origin = lubridate::parse_date_time(
     origin,
+    orders = c('ymd HMS', 'ymd HM', 'ymd'),
     tz = tz,
     quiet = TRUE
   )
