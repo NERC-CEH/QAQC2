@@ -11999,7 +11999,7 @@ if (
     testref_end_date != test_time_range$last_time
   ) {
     stop(
-      "Annual uEMEP MOBS comparisons require the Reference ",
+      "Period-averaged uEMEP MOBS comparisons require the Reference ",
       "to cover the complete Test modelling period.",
       call. = FALSE
     )
@@ -12030,50 +12030,20 @@ if (
     )
 
   if (nrow(averaged_test) > 0) {
-
-    # Retrieve the original Reference observation resolution.
-
-    if (!'obs_time_resolution' %in% names(ref_sites_geo)) {
-      stop(
-        "Reference site metadata must contain obs_time_resolution ",
-        "for annual uEMEP comparisons.",
-        call. = FALSE
-      )
-    }
-
-    ref_resolutions = ref_sites_geo %>%
-      sf::st_drop_geometry() %>%
-      dplyr::select(
-        code,
-        obs_time_resolution
-      ) %>%
-      dplyr::distinct()
-
-    if (anyDuplicated(ref_resolutions$code)) {
-      stop(
-        "Reference observation resolution is ambiguous for ",
-        "one or more monitoring sites.",
-        call. = FALSE
-      )
-    }
-
-    # Pair Test annual means with Reference regular records.
-
+  
+    # Calculate Reference means over the Test averaging period,
+    # retaining only valid model-observation pairs.
+  
     testref_averaged_pairs = averaged_test %>%
-      dplyr::inner_join(
-        ref_resolutions,
-        by = 'code'
-      ) %>%
-      dplyr::filter(
-        obs_time_resolution %in% c('hour', 'day')
-      ) %>%
       dplyr::inner_join(
         testref_ref_regular_df,
         by = c('code', 'var')
       ) %>%
       dplyr::filter(
         date >= start_date,
-        date < end_date
+        date < end_date,
+        is.finite(obs),
+        is.finite(mod)
       ) %>%
       dplyr::group_by(
         code,
@@ -12081,18 +12051,32 @@ if (
         end_date,
         var,
         test_obs,
-        test_mod,
-        obs_time_resolution
+        test_mod
       ) %>%
       dplyr::summarise(
-        ref_n = dplyr::n_distinct(
-          date[is.finite(obs) & is.finite(mod)]
-        ),
-        ref_mod = mean(
-          mod[is.finite(obs) & is.finite(mod)]
-        ),
+        ref_obs = mean(obs),
+        ref_mod = mean(mod),
         .groups = 'drop'
-      ) %>%
+      )
+  
+    # Ensure Test and Reference use equivalent observations.
+  
+    obs_mismatch = testref_averaged_pairs %>%
+      dplyr::filter(
+        !dplyr::near(test_obs, ref_obs)
+      )
+  
+    if (nrow(obs_mismatch) > 0) {
+      stop(
+        "Observed period means differ between Test and Reference ",
+        "for one or more site-variable pairs.",
+        call. = FALSE
+      )
+    }
+  
+    # Convert the matched means into interval pairs.
+  
+    testref_averaged_pairs = testref_averaged_pairs %>%
       dplyr::mutate(
         interval_hours = as.numeric(
           difftime(
@@ -12100,33 +12084,22 @@ if (
             start_date,
             units = 'hours'
           )
-        ),
-        expected_n = dplyr::if_else(
-          obs_time_resolution == 'hour',
-          interval_hours,
-          interval_hours / 24
-        ),
-        ref_coverage = 100 * ref_n / expected_n
+        )
       ) %>%
-      dplyr::filter(
-        ref_coverage >= MOBS_THRESHOLD,
-        ref_n > 0,
-        is.finite(ref_mod)
-      ) %>%
-      dplyr::transmute(
+      dplyr::select(
         code,
         start_date,
         end_date,
         var,
         test_obs,
         test_mod,
-        ref_obs = test_obs,
+        ref_obs,
         ref_mod,
         interval_hours
       )
-
+  
     # Append to the existing matched interval data.
-
+  
     testref_interval_pairs = dplyr::bind_rows(
       testref_interval_pairs,
       testref_averaged_pairs
