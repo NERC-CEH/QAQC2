@@ -6012,13 +6012,28 @@ get_emep_indexes = function(longitude, latitude, emep_pth) {
   dist_lat = abs(nc_lat - latitude)
   dist_lon = abs(nc_lon - longitude)
   
-  if(length(dim(nc_lon)) == 2){
+  if (length(dim(nc_lon)) == 2) {
+    
     dist = sqrt(dist_lat ^ 2 + dist_lon ^ 2)
-    index = which(dist == min(dist), arr.ind = TRUE)
-    return(as_tibble(index))
+    
+    index = arrayInd(
+      which.min(dist),
+      .dim = dim(dist)
+    )
+    
+    return(
+      tibble::as_tibble(index, .name_repair = 'minimal') %>%
+        stats::setNames(c('row', 'col'))
+    )
+    
   } else {
-    return(tibble(row = which(dist_lon == min(dist_lon)),
-                  col = which(dist_lat == min(dist_lat))))
+    
+    return(
+      tibble::tibble(
+        row = which.min(dist_lon),
+        col = which.min(dist_lat)
+      )
+    )
   }
 }
 
